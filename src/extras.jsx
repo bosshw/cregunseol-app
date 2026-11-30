@@ -888,6 +888,24 @@ function chat(p, ctx) {
       [{ label: card ? '🖼 분양 카드 열기' : '🎁 입양 보내기 열기', kind: 'go', value: { name: 'profile', geckoId: g.id, [card ? 'openCard' : 'openAdopt']: true } }]);
     return;
   }
+  if (p.kind === 'growth') {   // v1.9.73 "성장카드 만들어줘"
+    if (!g) {
+      const cands = DB.getIndividuals().filter(i => isHere(i) && !i.isExternal)
+        .map(i => ({ i, n: growthPhotos(i).length })).filter(x => x.n >= GROWTH_MIN)
+        .sort((a, b) => b.n - a.n).slice(0, 6);
+      if (!cands.length) { bot(`📸 성장 카드는 사진이 ${GROWTH_MIN}장 이상 있는 아이로 만들 수 있어요.\n"크솔이 사진"이라고 말하고 사진을 올리면 날짜와 함께 쌓여요.`); return; }
+      bot('📸 어떤 아이의 성장 카드를 만들까요?', cands.map(x => ({ label: `${x.i.name} (사진 ${x.n}장)`, kind: 'go', value: { name: 'profile', geckoId: x.i.id, openGrowth: true } })));
+      return;
+    }
+    const n = growthPhotos(g).length;
+    if (n < GROWTH_MIN) {
+      bot(`📸 ${eunneun(g.name)} 사진이 ${n}장이라 아직 성장 카드를 만들 수 없어요 (${GROWTH_MIN}장부터).\n"${g.name} 사진"이라고 말하고 사진을 올려 주세요. 몸무게 잴 때 한 장씩이면 딱 좋아요.`);
+      return;
+    }
+    bot(`📸 ${g.name} 성장 카드를 만들어 드릴게요.\n사진 ${n}장 중 성장 간격대로 ${Math.min(GROWTH_DEFAULT, n)}장을 골라 뒀어요. 열어서 바꾸거나 ${GROWTH_MAX}장까지 더 넣을 수 있어요.`,
+      [{ label: '📸 성장 카드 열기', kind: 'go', value: { name: 'profile', geckoId: g.id, openGrowth: true } }]);
+    return;
+  }
   if (p.kind === 'note') {
     const ys = seasonYears(g);
     if (!ys.length) { bot(`${eunneun(g.name)} 아직 산란·메이팅 기록이 없어 시즌 노트가 비어 있어요 🙂`); return; }

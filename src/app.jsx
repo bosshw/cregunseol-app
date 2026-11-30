@@ -759,7 +759,7 @@ const TRACK = {
    그래서 이 값으로 새것/헌것을 따지면 안 됩니다 — hasUpdate() 도 크기가 아니라
    "다르면 새것"으로만 봅니다. 반대로 서비스워커 캐시 이름(creg-vNN)은 계속 올라가기만
    합니다. 옛 캐시를 다시 쓰면 폰에 남은 헌 파일을 새것으로 착각하기 때문입니다. */
-const APP_VERSION = '1.9.72';
+const APP_VERSION = '1.9.73';
 const APP_PATCHED = '2026-11-30';   // 최근 업데이트 날짜 — 배포할 때 APP_VERSION 과 함께 고칩니다
 const SCHEMA_VERSION = 1;          // 데이터 모양 버전. 모양을 바꾸는 패치에서만 올립니다
 const VERSION_URL = './version.json';
@@ -2606,6 +2606,8 @@ function publicUrl(code) {
   return `${location.origin}${path}${PUBLIC_PAGE}?c=${encodeURIComponent(code || '')}`;
 }
 
+/* v1.9.73 대화로 성장 카드 열기 — 띄어쓰기·말투 여럿 */
+const RE_GROWTH_CARD = /성장\s*(?:기록\s*)?(?:카드|이미지|사진\s*(?:카드|한\s*장|모아|정리|만들|뽑|보내))|자라\s*온\s*(?:모습|사진|과정)|자란\s*(?:모습|사진|과정)\s*(?:카드|한\s*장|모아|정리|만들|뽑|보내|보여)|크는\s*(?:모습|과정)\s*(?:카드|한\s*장|모아|정리|만들|보내)/;
 /* ══ v1.9.72 성장 기록 — 사진을 성장 순서로 (대표님 2026-11-30) ══
    기본 4장을 앱이 성장 간격대로 고르고, 2장까지 더 넣어 최대 6장 · 최소 2장.
    공유 페이지(링크)와 성장 카드가 같은 사진을 씁니다. 공유에 나갈 수 있는 기록(PUBLIC_KINDS)의 사진만 씁니다 */
@@ -4512,6 +4514,8 @@ function planAppChat(text, target, names) {
     }
   }
 
+  /* v1.9.73 성장 카드 — "성장카드 만들어줘" · "크솔이 성장 기록 카드" · "자라온 사진 보내줘" (분양 카드보다 먼저: "카드 만들어"가 겹침) */
+  if (RE_GROWTH_CARD.test(t)) return { kind: 'growth', g: target ? (DB.getIndividuals().find(i => i.id === target.id) || target) : null };
   if (!target) return null;
   const g = DB.getIndividuals().find(i => i.id === target.id) || target;
 
@@ -8538,7 +8542,7 @@ function SmartChatScreen({ navigate, showToast, refreshIndividuals, presetGecko 
     const g = p.g;
     if (p.kind === 'share') { shareRun(p.op, g); return; }
     // v1.9.21 분양 카드 · 입양 보내기 · 시즌 노트 · 자식 특징 — extras.min.js 의 같은 함수로
-    if (['card', 'adoptSend', 'note', 'noteDir', 'trait'].indexOf(p.kind) >= 0) {
+    if (['card', 'adoptSend', 'note', 'noteDir', 'trait', 'growth'].indexOf(p.kind) >= 0) {
       loadExtras().then(X => X.chat(p, { bot, refreshIndividuals })).catch(() => missBot('잠깐 연결이 안 됐어요. 한 번 더 말씀해 주세요 🙂'));
       return;
     }
@@ -8909,7 +8913,7 @@ function SmartChatScreen({ navigate, showToast, refreshIndividuals, presetGecko 
       }
       if (value.name === 'profile') {
         const g = DB.getIndividuals().find(i => i.id === value.geckoId);
-        if (g) navigate('profile', { gecko: g, openShare: !!value.openShare, openNote: !!value.openNote, noteYear: value.noteYear || '', openCard: !!value.openCard, openAdopt: !!value.openAdopt });
+        if (g) navigate('profile', { gecko: g, openShare: !!value.openShare, openNote: !!value.openNote, noteYear: value.noteYear || '', openCard: !!value.openCard, openAdopt: !!value.openAdopt, openGrowth: !!value.openGrowth });
       } else if (value.name === 'home') navigate('home', { view: value.view || 'own' });
       else navigate(value.name);
     } else if (kind === 'copy' && value) {
@@ -10255,7 +10259,7 @@ function ProfileEditSheet({ gecko, onClose, onSaved, onMerged, showToast }) {
   );
 }
 
-function ProfileScreen({ gecko: initialGecko, navigate, showToast, refreshIndividuals, individuals, openEdit, openShare, openNote, noteYear, openCard, openAdopt }) {
+function ProfileScreen({ gecko: initialGecko, navigate, showToast, refreshIndividuals, individuals, openEdit, openShare, openNote, noteYear, openCard, openAdopt, openGrowth }) {
   const [gecko, setGecko] = useState(() => DB.getIndividuals().find(i => i.id === initialGecko.id) || initialGecko);
   const [events, setEvents] = useState(() => DB.getEventsFor(initialGecko.id).filter(e => e.type !== 'ledger'));
   const [showShare, setShowShare] = useState(false);
@@ -10265,7 +10269,7 @@ function ProfileScreen({ gecko: initialGecko, navigate, showToast, refreshIndivi
   const [seasonAsk, setSeasonAsk] = useState(false);   // 산란 시즌 확인 열기
   const [noteOpen, setNoteOpen] = useState(!!openNote);   // v1.9.21 시즌 노트
   const [cardOpen, setCardOpen] = useState(!!openCard && LABS.on());   // v1.9.21 분양 카드(실험)
-  const [growthOpen, setGrowthOpen] = useState(false);   // v1.9.72 성장 기록 카드
+  const [growthOpen, setGrowthOpen] = useState(!!openGrowth);   // v1.9.72 성장 기록 카드 (v1.9.73 대화에서 바로 열기)
   const [adoptOpen, setAdoptOpen] = useState(!!openAdopt && LABS.on()); // v1.9.21 입양 보내기(실험)
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editingId, setEditingId] = useState(null);

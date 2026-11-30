@@ -74,3 +74,21 @@ test("카드 — 스토리(9:16)·피드(4:5), 2~6장 배치, 화면 연결", as
   assert.match(app, /data-testid="growth-open"/);
   assert.match(g, /자라온 모습/); assert.match(g, /'D\+' \+ p\.age/);
 });
+
+/* v1.9.73 "성장카드 만들어줘 기능 추가하자" (대표님 2026-11-30) */
+test("대화 — 성장 카드 말로 열기 (분양 카드와 안 헷갈림)", async () => {
+  const run = await load(seed());
+  const k = (txt, withTarget) => run(`const g = DB.getIndividuals()[0]; const p = planAppChat(${JSON.stringify(txt)}, ${withTarget ? 'g' : 'null'}, ${withTarget ? '[g]' : '[]'}); return p ? p.kind + ':' + (p.g ? p.g.name : '-') : null;`);
+  assert.equal(k("성장카드 만들어줘", false), "growth:-", "누구인지 없으면 고르게");
+  assert.equal(k("빛산3호 성장카드 만들어줘", true), "growth:빛산3호");
+  assert.equal(k("빛산3호 성장 기록 카드 뽑아줘", true), "growth:빛산3호");
+  assert.equal(k("빛산3호 자라온 모습 보여줘", true), "growth:빛산3호");
+  assert.equal(k("빛산3호 성장 사진 모아줘", true), "growth:빛산3호");
+  assert.equal(k("빛산3호 분양 카드 만들어줘", true), "card:빛산3호", "분양 카드는 그대로");
+  assert.notEqual(k("빛산3호 사진", true), "growth:빛산3호", "사진 올리기는 그대로");
+  const [ex, app] = await Promise.all([read("src/extras.jsx"), read("src/app.jsx")]);
+  assert.match(ex, /if \(p\.kind === 'growth'\)/);
+  assert.match(ex, /openGrowth: true/);
+  assert.match(app, /useState\(!!openGrowth\)/);
+  assert.match(app, /'trait', 'growth'\]\.indexOf\(p\.kind\)/);
+});
