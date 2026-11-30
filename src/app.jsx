@@ -759,8 +759,8 @@ const TRACK = {
    그래서 이 값으로 새것/헌것을 따지면 안 됩니다 — hasUpdate() 도 크기가 아니라
    "다르면 새것"으로만 봅니다. 반대로 서비스워커 캐시 이름(creg-vNN)은 계속 올라가기만
    합니다. 옛 캐시를 다시 쓰면 폰에 남은 헌 파일을 새것으로 착각하기 때문입니다. */
-const APP_VERSION = '1.9.71';
-const APP_PATCHED = '2026-11-27';   // 최근 업데이트 날짜 — 배포할 때 APP_VERSION 과 함께 고칩니다
+const APP_VERSION = '1.9.72';
+const APP_PATCHED = '2026-11-30';   // 최근 업데이트 날짜 — 배포할 때 APP_VERSION 과 함께 고칩니다
 const SCHEMA_VERSION = 1;          // 데이터 모양 버전. 모양을 바꾸는 패치에서만 올립니다
 const VERSION_URL = './version.json';
 const VERSION_CHECK_MS = 30 * 60 * 1000;
@@ -2606,6 +2606,45 @@ function publicUrl(code) {
   return `${location.origin}${path}${PUBLIC_PAGE}?c=${encodeURIComponent(code || '')}`;
 }
 
+/* ══ v1.9.72 성장 기록 — 사진을 성장 순서로 (대표님 2026-11-30) ══
+   기본 4장을 앱이 성장 간격대로 고르고, 2장까지 더 넣어 최대 6장 · 최소 2장.
+   공유 페이지(링크)와 성장 카드가 같은 사진을 씁니다. 공유에 나갈 수 있는 기록(PUBLIC_KINDS)의 사진만 씁니다 */
+const GROWTH_MIN = 2, GROWTH_DEFAULT = 4, GROWTH_MAX = 6;
+function growthPhotos(gecko, allEvs) {
+  const evs = (allEvs || DB.getEvents()).filter(e => e && e.individualId === gecko.id);
+  const ws = evs.filter(e => e.type === 'growth' && e.data && Number(e.data.weight) > 0 && e.date).map(e => ({ d: e.date, g: Number(e.data.weight) }));
+  const seen = {}, out = [];
+  evs.filter(e => PUBLIC_KINDS.indexOf(e.type) >= 0 && e.date && e.data && typeof e.data.photo === 'string' && e.data.photo)
+    .forEach(e => { if (seen[e.data.photo]) return; seen[e.data.photo] = 1; out.push({ key: e.id, date: e.date, src: e.data.photo }); });
+  out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  return out.map(p => {
+    const age = gecko.hatchDate && p.date >= gecko.hatchDate ? daysBetween(gecko.hatchDate, p.date) : null;
+    let g = null, best = 15;   // 그 무렵 = 앞뒤 14일 안의 가장 가까운 몸무게
+    ws.forEach(x => { const dd = Math.abs(daysBetween(x.d, p.date)); if (dd < best) { best = dd; g = x.g; } });
+    return { ...p, age, g };
+  });
+}
+/* 처음부터 지금까지 고르게 n장 (날짜 간격 기준) */
+function growthAutoPick(list, n) {
+  const want = Math.min(n || GROWTH_DEFAULT, list.length);
+  if (list.length <= want) return list.map(p => p.key);
+  const t = (d) => new Date(d).getTime(), a = t(list[0].date), b = t(list[list.length - 1].date);
+  const used = {}, keys = [];
+  for (let i = 0; i < want; i++) {
+    const target = want === 1 ? b : a + (b - a) * i / (want - 1);
+    let bi = -1, bd = Infinity;
+    list.forEach((p, j) => { if (used[j]) return; const d = Math.abs(t(p.date) - target); if (d < bd) { bd = d; bi = j; } });
+    if (bi >= 0) { used[bi] = 1; keys.push(list[bi].key); }
+  }
+  return list.filter(p => keys.indexOf(p.key) >= 0).map(p => p.key);
+}
+/* 이 아이의 고른 사진 — 저장해 둔 게 2장 이상 살아 있으면 그것, 아니면 자동 4장 */
+function growthPicksOf(gecko, list) {
+  const L = list || growthPhotos(gecko);
+  const saved = (gecko.growthPicks || []).filter(k => L.some(p => p.key === k)).slice(0, GROWTH_MAX);
+  return saved.length >= GROWTH_MIN ? L.filter(p => saved.indexOf(p.key) >= 0).map(p => p.key) : growthAutoPick(L, GROWTH_DEFAULT);
+}
+
 /* 새 주인에게 건네는 한 장 — 여기 담기는 것이 전부입니다 */
 function publicSnapshot(gecko, allInds, allEvs) {
   const list = allInds || DB.getIndividuals();
@@ -2630,9 +2669,10 @@ function publicSnapshot(gecko, allInds, allEvs) {
         : String((e.data && (e.data.issue || e.data.notes)) || '').slice(0, 60),
     }));
 
-  const photos = mine.filter(e => e.type === 'photo' && e.data && e.data.photo)
-    .sort((a, b) => -asc(a, b)).slice(0, PUBLIC_PHOTOS)
-    .map(e => ({ date: e.date, src: e.data.photo }));
+  /* v1.9.72 — 최근 6장이 아니라 성장 순서로 고른 사진(브리더가 고른 것, 없으면 고르게 4장) · 생후 일수·그 무렵 몸무게 함께 */
+  const gp = growthPhotos(gecko, evs), gk = growthPicksOf(gecko, gp);
+  const photos = gp.filter(p => gk.indexOf(p.key) >= 0).slice(0, PUBLIC_PHOTOS)
+    .map(p => ({ date: p.date, src: p.src, age: p.age, g: p.g }));
 
   const sibs = littermatesOf(gecko, list).map(x => x.name).filter(Boolean);
 
@@ -10225,6 +10265,7 @@ function ProfileScreen({ gecko: initialGecko, navigate, showToast, refreshIndivi
   const [seasonAsk, setSeasonAsk] = useState(false);   // 산란 시즌 확인 열기
   const [noteOpen, setNoteOpen] = useState(!!openNote);   // v1.9.21 시즌 노트
   const [cardOpen, setCardOpen] = useState(!!openCard && LABS.on());   // v1.9.21 분양 카드(실험)
+  const [growthOpen, setGrowthOpen] = useState(false);   // v1.9.72 성장 기록 카드
   const [adoptOpen, setAdoptOpen] = useState(!!openAdopt && LABS.on()); // v1.9.21 입양 보내기(실험)
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -10665,6 +10706,12 @@ function ProfileScreen({ gecko: initialGecko, navigate, showToast, refreshIndivi
           <button className="btn btn-secondary" data-testid="season-note-open" onClick={() => setNoteOpen(true)}>📒 시즌 노트</button>
         </div>
       )}
+      {/* v1.9.72 성장 기록 카드 — 사진 2~6장을 성장 순서로 */}
+      <div style={{padding:'0 16px 10px'}}>
+        <button className="btn btn-secondary" data-testid="growth-open" onClick={() => setGrowthOpen(true)}>📸 성장 기록 카드</button>
+      </div>
+      {growthOpen && <Extra part="GrowthCardSheet" gecko={DB.getIndividuals().find(i => i.id === gecko.id) || gecko} showToast={showToast} onClose={() => setGrowthOpen(false)}
+        onPicksSaved={() => { refreshIndividuals(); setGecko(DB.getIndividuals().find(i => i.id === gecko.id) || gecko); }} />}
       {LABS.on() && !gecko.isExternal && (
         <div style={{padding:'0 16px 10px', display:'flex', gap:6}}>
           <button className="btn btn-secondary" style={{flex:1}} data-testid="card-open" onClick={() => setCardOpen(true)}>🖼 분양 카드</button>

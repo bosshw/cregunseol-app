@@ -42,5 +42,5 @@ test("첫 기록 뒤 알림 권유 — 한 번만, 상태별로 다르게", asyn
   assert.match(sh, /await PUSH\.enable\(\)/);
   assert.match(sh, /data-testid="pn-enable"/, "가입 뒤엔 [알림 켜기]를 한 번 더 눌러야 허용 창이 뜸");
   assert.match(sh, /mark\(st === 'need-install' \? 'later-ios' : 'done'\)/, "아이폰은 홈 화면 앱으로 열었을 때 한 번 더");
-  assert.match(ex, /PushCard, PushNudgeSheet, SyncCard/);
+  assert.match(ex, /PushCard, PushNudgeSheet, (GrowthCardSheet, )?SyncCard/);
 });

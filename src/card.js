@@ -149,4 +149,92 @@ async function draw(o) {
   return { canvas, photoOk };
 }
 
-window.CREG_CARD = { draw, qr };
+
+/* v1.9.72 성장 기록 카드 — 사진 2~6장을 성장 순서대로 한 장에 (대표님 2026-11-30)
+   format: 'story'(1080×1920, 스토리·카톡) | 'feed'(1080×1350, 인스타 피드)
+   사진 하나가 교차 출처로 막혀도 카드 전체가 막히지 않게, 사진마다 따로 확인한 뒤 그립니다 */
+const GROW_ROWS = {
+  story: { 2: [1, 1], 3: [1, 2], 4: [2, 2], 5: [1, 2, 2], 6: [2, 2, 2] },
+  feed:  { 2: [2], 3: [3], 4: [2, 2], 5: [2, 3], 6: [3, 3] },
+};
+function safeImg(img) {
+  if (!img) return null;
+  try { const t = document.createElement('canvas'); t.width = t.height = 2; const c = t.getContext('2d'); c.drawImage(img, 0, 0, 2, 2); c.getImageData(0, 0, 1, 1); return img; }
+  catch (e) { return null; }
+}
+async function growth(o) {
+  const story = o.format !== 'feed';
+  const GW = 1080, GH = story ? 1920 : 1350, pad = story ? 50 : 44, gap = story ? 20 : 16;
+  const canvas = document.createElement('canvas');
+  canvas.width = GW; canvas.height = GH;
+  const ctx = canvas.getContext('2d');
+  try { if (document.fonts && document.fonts.ready) await document.fonts.ready; } catch (e) {}
+  ctx.fillStyle = C.cream; ctx.fillRect(0, 0, GW, GH);
+  // ── 제목 ──
+  ctx.textBaseline = 'alphabetic';
+  const tSize = story ? 76 : 62, nm = o.name || '';
+  const tail = '의 성장 기록';
+  ctx.font = f(900, tSize);
+  let size = tSize; while (ctx.measureText(nm + tail).width > GW - pad * 2 && size > 40) { size -= 2; ctx.font = f(900, size); }
+  let y = pad + 10 + size;
+  ctx.fillStyle = C.burgundy; ctx.fillText(nm, pad, y);
+  const nw = ctx.measureText(nm).width; ctx.fillStyle = C.ink; ctx.fillText(tail, pad + nw, y);
+  const sSize = story ? 30 : 26;
+  [o.sub1, o.sub2].filter(Boolean).forEach((line) => {
+    const t = fit(ctx, line, GW - pad * 2, 600, sSize, 18); ctx.font = f(600, t.size); ctx.fillStyle = C.quiet;
+    y += Math.round(sSize * 1.5); ctx.fillText(t.t, pad, y);
+  });
+  const top = y + (story ? 40 : 30);
+  // ── 사진 판 ──
+  const footH = story ? 150 : 124;
+  const bottom = GH - footH;
+  const list = (o.photos || []).slice(0, 6);
+  const rows = (GROW_ROWS[story ? 'story' : 'feed'][list.length]) || [list.length];
+  const rowH = (bottom - top - gap * (rows.length - 1)) / rows.length;
+  const imgs = await Promise.all(list.map(p => loadImg(p.src).then(safeImg)));
+  let k = 0, failed = 0;
+  rows.forEach((n, r) => {
+    const cw = (GW - pad * 2 - gap * (n - 1)) / n, cy = top + r * (rowH + gap);
+    for (let c = 0; c < n && k < list.length; c++, k++) {
+      const p = list[k], img = imgs[k], cx = pad + c * (cw + gap);
+      ctx.save(); roundRect(ctx, cx, cy, cw, rowH, story ? 30 : 26); ctx.clip();
+      if (img) {
+        const sc = Math.max(cw / img.width, rowH / img.height), iw = img.width * sc, ih = img.height * sc;
+        ctx.drawImage(img, cx + (cw - iw) / 2, cy + (rowH - ih) / 2, iw, ih);
+      } else {
+        failed++; ctx.fillStyle = '#E9DCCF'; ctx.fillRect(cx, cy, cw, rowH);
+        ctx.font = f(600, 24); ctx.fillStyle = C.quiet; ctx.textAlign = 'center'; ctx.fillText('사진을 불러오지 못했어요', cx + cw / 2, cy + rowH / 2); ctx.textAlign = 'left';
+      }
+      const gh = Math.min(rowH * 0.5, 220), gr = ctx.createLinearGradient(0, cy + rowH - gh, 0, cy + rowH);
+      gr.addColorStop(0, 'rgba(30,18,16,0)'); gr.addColorStop(1, 'rgba(30,18,16,.64)');
+      ctx.fillStyle = gr; ctx.fillRect(cx, cy + rowH - gh, cw, gh);
+      ctx.restore();
+      const big = Math.max(28, Math.min(story ? 50 : 44, Math.round(cw * 0.1)));
+      const sm = Math.max(16, Math.round(big * 0.48));
+      const bx = cx + Math.round(big * 0.55), by = cy + rowH - Math.round(big * 0.5);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = f(900, big); ctx.fillText(p.top || '', bx, by - sm - 8);
+      ctx.font = f(600, sm); ctx.globalAlpha = 0.88; ctx.fillText(p.date || '', bx, by); ctx.globalAlpha = 1;
+      if (p.g) { ctx.font = f(900, Math.round(big * 0.95)); ctx.textAlign = 'right'; ctx.fillText(p.g, cx + cw - Math.round(big * 0.55), by); ctx.textAlign = 'left'; }
+    }
+  });
+  // ── 아래 ──
+  const icon = safeImg(await loadImg('./icon-192.png'));
+  const fy = bottom + (story ? 28 : 20), isz = story ? 82 : 70;
+  let tx = pad;
+  if (icon) { ctx.save(); roundRect(ctx, pad, fy, isz, isz, 18); ctx.clip(); ctx.drawImage(icon, pad, fy, isz, isz); ctx.restore(); tx = pad + isz + 18; }
+  const hasQR = !!o.qrUrl, qs = story ? 110 : 96;
+  const tw = GW - pad - tx - (hasQR ? qs + 24 : 0);
+  const l1 = fit(ctx, o.breeder ? `${o.breeder} · 브리딩비서로 기록했어요` : '브리딩비서로 기록했어요', tw, 900, story ? 32 : 28, 18);
+  ctx.font = f(900, l1.size); ctx.fillStyle = C.ink; ctx.fillText(l1.t, tx, fy + isz * 0.45);
+  const l2 = fit(ctx, hasQR ? 'QR을 찍으면 전체 기록을 볼 수 있어요' : '날짜 · 생후 일수 · 그 무렵 몸무게', tw, 600, story ? 23 : 20, 14);
+  ctx.font = f(600, l2.size); ctx.fillStyle = C.quiet; ctx.fillText(l2.t, tx, fy + isz * 0.45 + l2.size + 12);
+  if (hasQR) {
+    const qx = GW - pad - qs, qy = fy - (qs - isz) / 2;
+    roundRect(ctx, qx, qy, qs, qs, 14); ctx.fillStyle = '#FFFFFF'; ctx.fill(); ctx.strokeStyle = C.line; ctx.lineWidth = 2; ctx.stroke();
+    drawQR(ctx, o.qrUrl, qx + 9, qy + 9, qs - 18);
+  }
+  return { canvas, photoOk: failed === 0, failed };
+}
+
+window.CREG_CARD = { draw, growth, qr };

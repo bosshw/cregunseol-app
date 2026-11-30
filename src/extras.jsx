@@ -2629,8 +2629,114 @@ function PushNudgeSheet({ showToast, onClose }) {
   );
 }
 
+/* ══ v1.9.72 성장 기록 카드 — 사진 고르기(기본 4장 · 최대 6장 · 최소 2장) → 스토리/피드 이미지 ══
+   고른 사진은 이 아이에 저장되어(growthPicks) 공유 링크 페이지에도 같은 사진이 나갑니다 */
+function growthCardData(g, list, keys, fmt) {
+  const inds = DB.getIndividuals(); const byId = {}; inds.forEach(i => { byId[i.id] = i; });
+  const dot = (d) => d ? d.replace(/-/g, '.') : '';
+  const pick = list.filter(p => keys.indexOf(p.key) >= 0);
+  const sire = (byId[g.sireId] || {}).name || (g.adoptFrom && g.adoptFrom.sire ? g.adoptFrom.sire.name : '');
+  const dam = (byId[g.damId] || {}).name || (g.adoptFrom && g.adoptFrom.dam ? g.adoptFrom.dam.name : '');
+  const sub1 = [g.gender === 'female' ? '암컷' : g.gender === 'male' ? '수컷' : '', String(g.morph || '').trim(), (sire || dam) ? `부 ${sire || '?'} × 모 ${dam || '?'}` : ''].filter(Boolean).join(' · ');
+  const ws = pick.filter(p => p.g);
+  const span = pick.length >= 2 ? daysBetween(pick[0].date, pick[pick.length - 1].date) : 0;
+  const sub2 = [g.hatchDate ? dot(g.hatchDate) + ' 출생' : '', ws.length >= 2 ? `${ws[0].g}g → ${ws[ws.length - 1].g}g` : '', span > 0 ? `${span}일` : ''].filter(Boolean).join(' · ');
+  return {
+    format: fmt, name: g.name || '', sub1, sub2,
+    photos: pick.map(p => ({ src: p.src, top: p.age != null ? `D+${p.age}` : dot(p.date).slice(5), date: dot(p.date), g: p.g ? `${p.g}g` : '' })),
+    breeder: String((DB.getSettings() || {}).breederName || '').trim(),
+    qrUrl: g.publicOn && g.shareCode ? publicUrl(g.shareCode) : '',
+  };
+}
+function GrowthCardSheet({ gecko, onClose, showToast, onPicksSaved }) {
+  const list = useMemo(() => growthPhotos(gecko), [gecko.id]);
+  const [keys, setKeys] = useState(() => growthPicksOf(gecko, list));
+  const [step, setStep] = useState('pick');
+  const [fmt, setFmt] = useState('story');
+  const [img, setImg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const dot = (d) => d ? d.replace(/-/g, '.') : '';
+  const toggle = (k) => setKeys(ks => ks.indexOf(k) >= 0 ? ks.filter(x => x !== k)
+    : ks.length >= GROWTH_MAX ? (showToast(`사진은 ${GROWTH_MAX}장까지 넣을 수 있어요`), ks)
+    : list.filter(p => ks.indexOf(p.key) >= 0 || p.key === k).map(p => p.key));
+  const save = () => { DB.updateIndividual(gecko.id, { growthPicks: keys }); onPicksSaved && onPicksSaved(); };
+  useEffect(() => {
+    if (step !== 'card') return;
+    let live = true; setBusy(true); setNote('');
+    loadCard().then(C => C.growth(growthCardData(gecko, list, keys, fmt)))
+      .then(({ canvas, failed }) => { if (!live) return; setImg(canvas.toDataURL('image/jpeg', 0.92)); setBusy(false); if (failed) setNote(`사진 ${failed}장을 불러오지 못했어요. 인터넷 연결을 확인한 뒤 다시 만들어 주세요`); })
+      .catch(() => { if (live) { setBusy(false); setNote('카드를 만들지 못했어요. 인터넷 연결을 확인해 주세요'); } });
+    return () => { live = false; };
+  }, [step, fmt]);
+  const fileName = `${gecko.name || 'gecko'}_성장기록_${fmt === 'feed' ? '피드' : '스토리'}.jpg`;
+  const share = async () => {
+    try {
+      const blob = await (await fetch(img)).blob();
+      const file = new File([blob], fileName, { type: 'image/jpeg' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: gecko.name + ' 성장 기록' }); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    showToast('이 기기에서는 바로 공유가 안 돼요. [이미지 저장]을 눌러 주세요');
+  };
+  const few = list.length < GROWTH_MIN;
+  return (
+    <div className="pe-bg" onClick={onClose} data-testid="growth-card">
+      <div className="pe-sheet" onClick={e => e.stopPropagation()}>
+        <div className="pe-head"><b>📸 {gecko.name} 성장 기록</b><button onClick={onClose} aria-label="닫기">×</button></div>
+        <div className="pe-body">
+          {few ? (
+            <div className="gr-few" data-testid="growth-few">
+              <p>사진이 <b>{GROWTH_MIN}장 이상</b> 있어야 성장 카드를 만들 수 있어요. (지금 {list.length}장)</p>
+              <p className="gr-sub">대화창에 "{gecko.name} 사진"이라고 하고 사진을 올리면 날짜와 함께 쌓여요. 몸무게 잴 때 한 장씩 찍어 두면 딱 좋아요.</p>
+            </div>
+          ) : step === 'pick' ? (
+            <>
+              <div className="gr-hd">보여줄 사진을 골라 주세요 <span data-testid="growth-count">{keys.length} / {GROWTH_MAX}</span></div>
+              <div className="gr-sub">사진 {list.length}장 · 성장 간격대로 {Math.min(GROWTH_DEFAULT, list.length)}장을 골라 뒀어요. 눌러서 빼거나 넣을 수 있어요 ({GROWTH_MIN}~{GROWTH_MAX}장)</div>
+              <div className="gr-bar">
+                <button onClick={() => setKeys(growthAutoPick(list, GROWTH_DEFAULT))} data-testid="growth-auto">✨ 고르게 {Math.min(GROWTH_DEFAULT, list.length)}장</button>
+                <button onClick={() => setKeys(growthAutoPick(list, GROWTH_MAX))} data-testid="growth-auto6">고르게 {Math.min(GROWTH_MAX, list.length)}장</button>
+                <button onClick={() => setKeys([])} data-testid="growth-clear">전부 해제</button>
+              </div>
+              <div className="gr-grid">
+                {list.map(p => { const k = keys.indexOf(p.key); return (
+                  <button key={p.key} className={'gr-th' + (k >= 0 ? ' on' : '')} onClick={() => toggle(p.key)} data-testid="growth-th">
+                    <img src={p.src} alt="" loading="lazy" />
+                    <span className="gr-dt">{dot(p.date).slice(2)}{p.age != null ? ` · D+${p.age}` : ''}{p.g ? <><br />{p.g}g</> : null}</span>
+                    <i>{k >= 0 ? k + 1 : ''}</i>
+                  </button>); })}
+              </div>
+              <div className="gr-foot">
+                <button className="btn btn-primary" disabled={keys.length < GROWTH_MIN} onClick={() => { save(); setStep('card'); }} data-testid="growth-make">
+                  {keys.length < GROWTH_MIN ? `${GROWTH_MIN}장 이상 골라 주세요` : '성장 카드 만들기'}</button>
+                <button className="btn btn-secondary btn-sm" disabled={keys.length < GROWTH_MIN} onClick={() => { save(); showToast(gecko.publicOn ? '🔗 공유 링크 사진도 이 사진으로 바꿨어요' : '🔗 저장했어요. 공유 링크를 켜면 이 사진들이 나가요'); }} data-testid="growth-link">🔗 공유 링크에도 이 사진으로</button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="sn-dirs" style={{marginBottom:8}}>
+                <button className={fmt === 'story' ? 'on' : ''} onClick={() => setFmt('story')} data-testid="growth-story">스토리·카톡 (9:16)</button>
+                <button className={fmt === 'feed' ? 'on' : ''} onClick={() => setFmt('feed')} data-testid="growth-feed">인스타 피드 (4:5)</button>
+              </div>
+              <div className="card-prev">{busy ? <div className="card-wait">카드를 만드는 중이에요…</div> : img ? <img src={img} alt={gecko.name + ' 성장 기록'} data-testid="growth-img" /> : null}</div>
+              {note && <div style={{fontSize:12, color:'var(--text3)', margin:'6px 0'}}>{note}</div>}
+              {!gecko.publicOn && <div className="gr-sub" style={{margin:'6px 0'}}>공유 링크를 켜면 카드에 전체 기록 QR이 들어가요.</div>}
+              <div style={{display:'flex', gap:6, marginTop:8}}>
+                <a className="btn btn-primary btn-sm" style={{flex:1, textAlign:'center', textDecoration:'none', pointerEvents: img ? 'auto' : 'none', opacity: img ? 1 : .5}}
+                  href={img || undefined} download={fileName} data-testid="growth-save">⬇️ 이미지 저장</a>
+                <button className="btn btn-secondary btn-sm" style={{flex:1}} disabled={!img} onClick={share} data-testid="growth-share">📤 공유하기</button>
+              </div>
+              <button className="pn-link" style={{marginTop:8}} onClick={() => setStep('pick')} data-testid="growth-back">← 사진 다시 고르기</button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 window.CREG_EXTRAS = {
-  SeasonNoteSheet, BirthdayPopup, DupMergeCard, FeedbackCard, FeedbackInbox, fbPayload, FB_PICKS, morphFill, mfList, mfIntro, MF, TrackCard, StorageCard, PushCard, PushNudgeSheet, SyncCard, followUp, fuPrice, fuWho, FU, sibParents, sibGroupOf, sibParentsPlan, SIB_PAR_RE, SIB_MORE_RE, SIB, BDAY_LINES, bdayPick, SaleCardSheet, AdoptSendSheet, AdoptReceive, AddGeckoSheet, chat, LayCheck, HatchCheck,
+  SeasonNoteSheet, BirthdayPopup, DupMergeCard, FeedbackCard, FeedbackInbox, fbPayload, FB_PICKS, morphFill, mfList, mfIntro, MF, TrackCard, StorageCard, PushCard, PushNudgeSheet, GrowthCardSheet, SyncCard, followUp, fuPrice, fuWho, FU, sibParents, sibGroupOf, sibParentsPlan, SIB_PAR_RE, SIB_MORE_RE, SIB, BDAY_LINES, bdayPick, SaleCardSheet, AdoptSendSheet, AdoptReceive, AddGeckoSheet, chat, LayCheck, HatchCheck,
   weightCheck, healthCheck, saleReady, cmdHelp, kinCheck, monthReport, kinData, monthData, mrMonth, HealthCard, SaleReady, healthPlan, healthApply, saleReadyData, WC, HC, SR, CMD_LIST,
   // 시험(node)에서 쓰는 순수 함수들
   seasonYears, seasonNoteStats, seasonSummaryText, saveSeasonNote, toggleTrait, SEASON_TRAITS, SEASON_DIRS,
