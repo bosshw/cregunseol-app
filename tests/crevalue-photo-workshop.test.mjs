@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {gzipSync} from 'node:zlib';
+import {test} from 'node:test';
+import {transform} from 'esbuild';
+import {canLabelSide, commonSide, flankRegion, regionFromCorners} from '../src/crevalue/photo-workshop.js';
+
+test('only a confident, separately identified flank of this photo can become an automatic original crop', () => {
+  const stroke={radius:.01,points:[[.2,.3],[.65,.75]]};
+  const selection={photoId:'p',strokes:[stroke,stroke,stroke,stroke]};
+  const parts={body:selection,face:selection,dorsal:selection};
+  const crop=selections=>flankRegion({selections},'p',100,100);
+  assert.ok(crop(parts).width>.4);
+  assert.equal(crop({body:selection}),null);
+  assert.equal(crop({...parts,face:{...selection,photoId:'other'}}),null);
+  assert.equal(flankRegion({selections:parts,uncertain:true},'p',100,100),null);
+  assert.equal(crop({...parts,body:{...selection,strokes:[{...stroke,erase:true},{...stroke,erase:true}]}}),null);
+});
+
+test('manual crop works in either direction and compares only documented sides by default', () => {
+  assert.deepEqual(regionFromCorners([.75,.75],[.25,.25]),{x:.25,y:.25,width:.5,height:.5});
+  assert.equal(regionFromCorners([.5,.5],[.501,.501]),null);
+  assert.equal(regionFromCorners([NaN,0],[1,1]),null);
+  assert.equal(commonSide([{angle:'좌측'},{angle:'우측'}],[{angle:'우측'}]),'우측');
+  assert.equal(canLabelSide('등'),false);
+  assert.equal(canLabelSide('우측'),false);
+  assert.equal(canLabelSide('미지정'),true);
+  assert.equal(canLabelSide(undefined),true);
+});
+
+test('private function authenticates every asset, including the access check, before returning bytes', async () => {
+  const source=await readFile(new URL('../supabase/functions/crevalue-photo-workshop/index.ts',import.meta.url),'utf8');
+  const wrapper=source.replace(/^import[^;]+;/,'').replace('Deno.serve(', 'return (');
+  const compiled=await transform('function make(Deno, fetch, ownerId, workerGzip, templatePng){'+wrapper+'}',{loader:'ts'});
+  const make=new Function(compiled.code+';return make;')();
+  const dummyDeno={env:{get:()=> 'https://test.invalid'}};
+  let verifiedId='someone-else', authUp=true, checks=0;
+  const verify=async(url,{headers})=>{
+    assert.ok(url.endsWith('/auth/v1/user')); assert.ok(headers.authorization.startsWith('Bearer ')); checks++;
+    return Response.json({id:verifiedId},{status:authUp?200:503});
+  };
+  const binary=Buffer.from('test worker'), template=Buffer.from('test template');
+  const api=make(dummyDeno,verify,'owner-fixture',gzipSync(binary).toString('base64'),template.toString('base64'));
+  const call=(asset,token,origin='https://bosshw.github.io')=>api(new Request('https://test.invalid/?asset='+asset,{headers:{Origin:origin,...(token?{Authorization:'Bearer '+token}:{})}}));
+  for (const asset of ['access','worker','base']) {
+    assert.equal((await call(asset,'')).status,401);
+    const other=await call(asset,'ordinary'); assert.equal(other.status,403); assert.equal(await other.text(),'');
+  }
+  assert.equal(checks,3);
+  verifiedId='owner-fixture';
+  assert.equal((await call('access','valid')).status,204);
+  assert.equal(await (await call('worker','valid')).text(),'test worker');
+  assert.equal(await (await call('base','valid')).text(),'test template');
+  assert.equal((await call('unknown','valid')).status,404);
+  assert.equal((await call('worker','valid','https://unrelated.invalid')).status,403);
+  authUp=false;
+  assert.equal((await call('worker','valid')).status,503);
+});

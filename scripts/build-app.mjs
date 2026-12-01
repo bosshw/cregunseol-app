@@ -108,9 +108,16 @@ const ext = await stat(extrasOut);
 console.log(`extras.min.js ${ext.size} bytes`);
 
 // Owner-only preview: not part of the public first-load bundle.
+const {publicConfig} = await import('./crevalue/server.mjs');
+const photoConfig = await publicConfig(root);
 await build({
   absWorkingDir: root, entryPoints: ['src/crevalue/screen.jsx'],
   outfile: path.join(root, 'crevalue.min.js'), bundle: true, format: 'iife',
   minify: true, legalComments: 'none', charset: 'utf8',
+  loader: {'.css':'text'},
+  define: {
+    CREVALUE_PHOTO_URL: JSON.stringify(photoConfig.url + '/functions/v1/crevalue-photo-workshop'),
+    CREVALUE_PHOTO_KEY: JSON.stringify(photoConfig.key),
+  },
   jsxFactory: 'React.createElement', jsxFragment: 'React.Fragment', target: ['es2020'],
 });
