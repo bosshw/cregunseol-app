@@ -41,7 +41,7 @@ try {
   browser=await chromium.launch({channel:'chrome',headless:true});
   const page=await browser.newPage({viewport:{width:390,height:844},locale:'ko-KR'});
   const requests=[],errors=[];
-  let allowed=true;
+  let allowed=true, retryTemplate=true;
   page.on('pageerror',e=>errors.push(e.message));
   page.on('request',req=>{
     const target=new URL(req.url()); if(!['http:','https:'].includes(target.protocol))return;
@@ -64,6 +64,7 @@ try {
     if (request.method()==='OPTIONS') return route.fulfill({status:204,headers:{...headers,'Access-Control-Allow-Headers':'authorization, apikey','Access-Control-Allow-Methods':'GET, OPTIONS'}});
     if (!allowed) return route.fulfill({status:403,headers});
     assert.equal(request.headers().authorization,'Bearer fixture');
+    if(asset==='base' && retryTemplate){retryTemplate=false;return route.fulfill({status:200,headers,body:'incomplete test template',contentType:'image/png'});}
     return route.fulfill(asset==='access'?{status:204,headers}:{status:200,headers,body:asset==='worker'?worker:base,contentType:asset==='worker'?'text/javascript':'image/png'});
   });
   await page.goto(url);
@@ -71,6 +72,11 @@ try {
   const quick=page.locator('details').filter({has:page.getByText('사진 두 장으로 바로 비교',{exact:true})}).first();
   await quick.locator('summary').first().click();
   await quick.getByLabel('아이 A 왼쪽 옆구리 사진 선택').setInputFiles(photos[0]);
+  const retry=quick.getByRole('button',{name:'자동 확인 다시 시도',exact:true});
+  await retry.click();
+  const recovered=quick.getByRole('button',{name:'자동 확인 완료',exact:true});
+  await recovered.waitFor({timeout:95000});assert.equal(await recovered.getAttribute('aria-disabled'),'true');
+  assert.equal(await recovered.evaluate(button=>button===document.activeElement),true);
   await quick.getByLabel('아이 B 왼쪽 옆구리 사진 선택').setInputFiles(photos[1]);
   const cols=quick.locator('.cv-evidence-col');
   for(const col of await cols.all()) await col.getByRole('status').filter({hasText:/자동으로 찾은|자동 확인이 어렵/}).waitFor({timeout:95000});
@@ -143,6 +149,6 @@ try {
   await page.locator('.cv-trait .cv-muted').filter({hasText:/근거 사진:\s*#1$/}).first().waitFor();
   assert.deepEqual(requests.filter(([method,expected,body])=>!expected || !['GET','OPTIONS'].includes(method) || body),[]);
   assert.deepEqual(errors,[]);
-  const result={automaticOutOfTwo:automatic,manualCrop:true,originalBytesPreserved:true,manualAndDirectionSurviveSwitch:true,failedReplacementPreservesPhoto:true,oppositeSideEmpty:true,legacySideConfirmation:true,blindScoresHidden:true,sourcePhotoNumberAfterReload:true,avatar,nonOwnerBlocked:true,photoUploadRequests:0};
+  const result={automaticOutOfTwo:automatic,templateRetrySuccessful:true,manualCrop:true,originalBytesPreserved:true,manualAndDirectionSurviveSwitch:true,failedReplacementPreservesPhoto:true,oppositeSideEmpty:true,legacySideConfirmation:true,blindScoresHidden:true,sourcePhotoNumberAfterReload:true,avatar,nonOwnerBlocked:true,photoUploadRequests:0};
   await writeFile(path.join(qa,'result.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 } finally {try {await browser?.close();} finally {await new Promise(resolve=>server.close(resolve));}}
