@@ -11,7 +11,8 @@
 .cv-upload-label input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer}.cv-upload-label:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 .cv-evidence-col .btn{margin:3px 0;max-width:100%;white-space:normal}
 .cv-evidence-image{display:grid;place-items:center;min-height:90px;background:var(--bg3);border-radius:8px;overflow:hidden}
-.cv-original{position:relative;width:100%}.cv-original img,.cv-evidence-image canvas{display:block;width:100%;height:auto}
+.cv-original{position:relative;width:100%}.cv-original img{display:block;width:100%;height:auto}
+.cv-source-crop{position:relative;width:100%;overflow:hidden}.cv-source-crop img{display:block;position:absolute;max-width:none;height:auto}
 .cv-frame{position:absolute;pointer-events:none;box-sizing:border-box;outline:1px solid white;border:2px solid #246653}
 .cv-marker{position:absolute;width:9px;height:9px;border-radius:50%;background:white;border:2px solid #246653;transform:translate(-50%,-50%);pointer-events:none}
 .cv-picking{cursor:crosshair}.cv-edges{margin-top:8px;gap:5px}.cv-edges label{margin:0}

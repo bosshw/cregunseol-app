@@ -54,7 +54,7 @@ function boxStyle(box) {
 
 function Original({photo, box, label, point, onPoint}) {
   function pick(event) {
-    if (!onPoint) return;
+    if (!onPoint || event.button!==0 || !event.isPrimary) return;
     const rect = event.currentTarget.getBoundingClientRect();
     onPoint([(event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height]);
   }
@@ -66,25 +66,13 @@ function Original({photo, box, label, point, onPoint}) {
 }
 
 function Crop({photo, box, label}) {
-  const ref = useRef(null), [error, setError] = useState(false);
-  useEffect(() => {
-    const image = new Image();
-    let active = true;
-    setError(false);
-    const canvas = ref.current;
-    canvas.width = 1; canvas.height = 1;
-    image.onload = () => {
-      if (!active) return;
-      const w = image.naturalWidth, h = image.naturalHeight;
-      const sw = box.width * w, sh = box.height * h, scale = Math.min(1, 900/Math.max(sw,sh));
-      canvas.width = Math.max(1, Math.round(sw*scale)); canvas.height = Math.max(1, Math.round(sh*scale));
-      canvas.getContext('2d').drawImage(image, box.x*w, box.y*h, sw, sh, 0, 0, canvas.width, canvas.height);
-    };
-    image.onerror = () => { if (active) setError(true); };
-    image.src = photo.dataUrl;
-    return () => { active = false; };
-  }, [photo, box]);
-  return <>{error && <p role="alert">원본 사진을 읽지 못했습니다.</p>}<canvas ref={ref} role="img" aria-label={label+' 원본 옆구리 확대'}/></>;
+  const [ratio,setRatio]=useState(null), [error,setError]=useState(false);
+  const frame={aspectRatio:String(ratio ? ratio*box.width/box.height : 1)};
+  const position={width:100/box.width+'%',left:-100*box.x/box.width+'%',top:-100*box.y/box.height+'%'};
+  return <>{error && <p role="alert">원본 사진을 읽지 못했습니다.</p>}
+    <div role="img" aria-label={label+' 원본 옆구리 확대'} className="cv-source-crop" style={frame}>
+      <img src={photo.dataUrl} alt="" style={position} onLoad={e=>{const img=e.currentTarget;setRatio(img.naturalWidth/img.naturalHeight);}} onError={()=>setError(true)}/>
+    </div></>;
 }
 
 function RegionEditor({photo, label, initial, onSave, onCancel}) {
@@ -140,7 +128,7 @@ function FlankPhoto({workshop, photo, label, zoom, onZoom, regions}) {
     <p className="cv-muted" role="status">{manual ? '직접 지정한 옆구리' : result?.region ? '자동으로 찾은 옆구리 후보' : pending ? '원본에서 옆구리를 찾고 있습니다.' :
       error || result ? '자동 확인이 어렵습니다. 원본에서 보이는 옆구리를 지정해 주세요.' : '원본에서 옆구리를 찾고 있습니다.'}</p>
     {error && <p className="cv-muted">{error}</p>}
-    {(error || result?.provisional || (retried && (pending || result?.region))) && <button type="button" className="btn btn-secondary" aria-disabled={!retry} onClick={retry}>{retried && result?.region && !pending && !retry ? '자동 확인 완료' : '자동 확인 다시 시도'}</button>}
+    {(error || result?.provisional || (retried && (pending || result))) && <button type="button" className="btn btn-secondary" aria-disabled={!retry} onClick={retry}>{retried && result && !pending && !retry ? (result.region?'자동 확인 완료':'자동으로 찾지 못했습니다') : '자동 확인 다시 시도'}</button>}
     <button type="button" className="btn btn-secondary" onClick={()=>setEditing(true)}>옆구리 직접 지정</button>
     {manual && <button type="button" className="btn btn-secondary" onClick={()=>updateManual(null)}>직접 지정 해제</button>}
   </>;
@@ -165,7 +153,7 @@ function PairColumn({workshop, photos, label, side, zoom, onZoom, upload}) {
 }
 
 export function WallPair({workshop, left=[], right=[], quick=false}) {
-  const [side,setSide] = useState(()=>commonSide(left,right)), [zoom,setZoom] = useState(true);
+  const [side,setSide] = useState(()=>commonSide(left.filter(hasOriginal),right.filter(hasOriginal))), [zoom,setZoom] = useState(true);
   const [uploads,setUploads] = useState([{},{}]), [errors,setErrors] = useState([{},{}]);
   const pending = useRef(new Map()), picked = useRef(new Map());
   useEffect(()=>()=>{

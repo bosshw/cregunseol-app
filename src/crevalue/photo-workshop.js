@@ -1,6 +1,7 @@
 export const SIDES = ['좌측', '우측'];
 export const canLabelSide = angle => !angle || angle === '미지정' || angle === '전신';
 const pickedOriginals = new WeakSet();
+const sessionChecks = new WeakMap();
 let uploadQueue = Promise.resolve(), analysisQueue = Promise.resolve();
 export const hasOriginal = photo => pickedOriginals.has(photo) || /^data:image\/(jpeg|png|webp);base64,/i.test(photo?.dataUrl || '');
 function anySignal(signals) {
@@ -50,12 +51,19 @@ export function regionFromCorners(first, second) {
   if (![...first, ...second].every(Number.isFinite)) return null;
   const x = clamp(Math.min(first[0], second[0])), y = clamp(Math.min(first[1], second[1]));
   const width = clamp(Math.max(first[0], second[0])) - x, height = clamp(Math.max(first[1], second[1])) - y;
-  return width >= .02 && height >= .02 ? { x, y, width, height } : null;
+  return width+Number.EPSILON >= .02 && height+Number.EPSILON >= .02 ? { x, y, width, height } : null;
 }
 
 async function ownerRequest(bridge, url, signal) {
   if (!bridge.isOwner()) throw Error('대표님 계정으로 로그인해 주세요.');
-  await bridge.ensure();
+  let check=sessionChecks.get(bridge);
+  if (!check) {
+    check=Promise.resolve().then(()=>bridge.ensure()).finally(()=>sessionChecks.delete(bridge));
+    sessionChecks.set(bridge,check);
+  }
+  await check;
+  signal.throwIfAborted();
+  if (!bridge.isOwner()) throw Error('대표님 계정으로 다시 로그인해 주세요.');
   const token = bridge.token();
   if (!token) throw Error('대표님 계정으로 다시 로그인해 주세요.');
   const response = await fetch(url, {

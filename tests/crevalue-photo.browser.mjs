@@ -95,7 +95,9 @@ try {
   await cols.first().getByRole('button',{name:'이 영역으로 보기'}).click();
   await cols.first().getByText('직접 지정한 옆구리',{exact:true}).waitFor();
   await quick.getByRole('button',{name:'옆구리 확대',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('canvas[aria-label="아이 A 원본 옆구리 확대"]')?.width>1);
+  await page.waitForFunction(()=>(document.querySelector('[aria-label="아이 A 원본 옆구리 확대"] img')?.naturalWidth || 0)>1);
+  const cropDimensions=await cols.first().getByRole('img',{name:/원본 옆구리 확대/}).evaluate(frame=>{const img=frame.querySelector('img'), area=frame.getBoundingClientRect();return {width:area.width,height:area.height,original:img.src.startsWith('blob:'),natural:img.naturalWidth};});
+  assert.ok(cropDimensions.width>1 && cropDimensions.height>1 && cropDimensions.original && cropDimensions.natural>1);
   await quick.scrollIntoViewIfNeeded();await quick.screenshot({path:path.join(qa,'mobile.png')});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   await page.setViewportSize({width:1280,height:900});await quick.screenshot({path:path.join(qa,'desktop.png')});

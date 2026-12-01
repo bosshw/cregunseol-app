@@ -94,3 +94,17 @@ test('manual tools can recover from a renderer outage only for a server-verified
   status=403;userId='owner';await assert.rejects(verifyWorkshopOwner(bridge,signal),/대표님/);
   assert.equal(authCalls,2);
 });
+
+test('concurrent workshop assets wait for the same owner session renewal',async t=>{
+  const source=await readFile(new URL('../src/crevalue/photo-workshop.js',import.meta.url),'utf8');
+  const built=await transform(source,{format:'esm',define:{CREVALUE_PHOTO_URL:'"https://example.invalid/workshop"',CREVALUE_PHOTO_KEY:'"public-test"'}});
+  const {photoAsset}=await import('data:text/javascript;base64,'+Buffer.from(built.code).toString('base64'));
+  let finish, checks=0, requests=0;
+  const bridge={isOwner:()=>true,token:()=>'test-session',ensure:()=>{checks++;return new Promise(resolve=>{finish=resolve;});}};
+  t.mock.method(globalThis,'fetch',async (_url,options)=>{assert.equal(options.headers.Authorization,'Bearer test-session');requests++;return new Response(null,{status:200});});
+  const signal=new AbortController().signal;
+  const both=Promise.all(['worker','base'].map(name=>photoAsset(bridge,name,signal)));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(checks,1);assert.equal(requests,0);
+  finish();await both;assert.equal(requests,2);
+});
