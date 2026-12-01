@@ -98,6 +98,12 @@ try {
   await page.waitForFunction(()=>(document.querySelector('[aria-label="아이 A 원본 옆구리 확대"] img')?.naturalWidth || 0)>1);
   const cropDimensions=await cols.first().getByRole('img',{name:/원본 옆구리 확대/}).evaluate(frame=>{const img=frame.querySelector('img'), area=frame.getBoundingClientRect();return {width:area.width,height:area.height,original:img.src.startsWith('blob:'),natural:img.naturalWidth};});
   assert.ok(cropDimensions.width>1 && cropDimensions.height>1 && cropDimensions.original && cropDimensions.natural>1);
+  const crop=cols.first().getByRole('img',{name:/원본 옆구리 확대/});
+  const actual=await crop.evaluate(frame=>{const a=frame.getBoundingClientRect(),b=frame.querySelector('img').getBoundingClientRect();return [(a.left-b.left)/b.width,(a.top-b.top)/b.height,a.width/b.width,a.height/b.height];});
+  await quick.getByRole('button',{name:'원본 보기',exact:true}).click();
+  const bounds=await cols.first().locator('.cv-frame').evaluate(el=>['left','top','width','height'].map(key=>Number.parseFloat(el.style[key])/100));
+  assert.ok(bounds.every((v,i)=>Math.abs(v-actual[i])<.002));
+  await quick.getByRole('button',{name:'옆구리 확대',exact:true}).click();
   await quick.scrollIntoViewIfNeeded();await quick.screenshot({path:path.join(qa,'mobile.png')});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   await page.setViewportSize({width:1280,height:900});await quick.screenshot({path:path.join(qa,'desktop.png')});

@@ -136,3 +136,17 @@ test('normal sync and workshop calls share renewal and a late response cannot re
   session={...session,access_token:'from-another-tab',refresh_token:'newer-refresh',expires_at:Date.now()+3600000};
   finish(new Response(null,{status:401}));await fromTab;assert.equal(session.access_token,'from-another-tab');
 });
+
+test('failed synchronization records the error only for the login that started it',async()=>{
+  const source=await readFile(new URL('../src/app.jsx',import.meta.url),'utf8');
+  const sync=source.slice(source.indexOf('const SYNC = {'));
+  const method=sync.slice(sync.indexOf('  async run(reason'),sync.indexOf('  /* ── 첫 연결'));
+  const api=new Function('VER','return ({'+method+'})')({blocked:()=>false});
+  const saved=[];
+  let id='owner', explicitChange=false;
+  Object.assign(api,{active:()=>true,userId:()=>id,loggedIn:()=>!!id,emit:()=>{},saveSt:state=>saved.push(state),
+    ensureSession:async()=>{if(explicitChange)api.loginGeneration++;else id='';throw Error('fixture sync failed');},loginGeneration:0});
+  await api.run();assert.equal(saved[0].lastError,'fixture sync failed');
+  saved.length=0;id='owner';explicitChange=true;
+  await api.run();assert.deepEqual(saved,[]);
+});

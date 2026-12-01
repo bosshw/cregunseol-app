@@ -31,15 +31,17 @@ export function PhotoSection({title, bridge, children}) {
   </details>;
 }
 
-function usePhoto(workshop, photo) {
+function usePhoto(workshop, photo, beforeResult) {
   const [state, setState] = useState({});
   const [retryFor, setRetryFor] = useState(null);
+  const onResult=useRef(beforeResult);
+  onResult.current=beforeResult;
   useEffect(() => {
     if (!photo) return;
     const controller = new AbortController();
     setState(prior=>({photo, result:prior.photo===photo ? prior.result : null, pending:true}));
     workshop.analyze(photo, controller.signal).then(result => {
-      if (!controller.signal.aborted) setState({photo, result});
+      if (!controller.signal.aborted) {onResult.current?.(result);setState({photo, result});}
     }).catch(error => { if (!controller.signal.aborted) setState(prior=>({photo, result:prior.photo===photo ? prior.result : null, error:error.message})); });
     return () => controller.abort();
   }, [workshop, photo, retryFor]);
@@ -116,7 +118,11 @@ function RegionEditor({photo, label, initial, onSave, onCancel}) {
 }
 
 function FlankPhoto({workshop, photo, label, zoom, onZoom, regions}) {
-  const {result, error, retry, retried, pending} = usePhoto(workshop, photo);
+  const manualButton=useRef(null), retryButton=useRef(null);
+  const {result, error, retry, retried, pending} = usePhoto(workshop, photo, found=>{
+    if (!found.region && !found.provisional && retryButton.current && document.activeElement===retryButton.current)
+      manualButton.current?.focus({preventScroll:true});
+  });
   const [manual,setManual] = useState(()=>regions.get(photo) || null), [editing,setEditing] = useState(false);
   function updateManual(value) {
     if (value) {regions.set(photo,value);onZoom();} else regions.delete(photo);
@@ -130,8 +136,8 @@ function FlankPhoto({workshop, photo, label, zoom, onZoom, regions}) {
     <p className="cv-muted" role="status">{manual ? '직접 지정한 옆구리' : result?.region ? '자동으로 찾은 옆구리 후보' : pending ? '원본에서 옆구리를 찾고 있습니다.' :
       error || result ? '자동 확인이 어렵습니다. 원본에서 보이는 옆구리를 지정해 주세요.' : '원본에서 옆구리를 찾고 있습니다.'}</p>
     {error && <p className="cv-muted">{error}</p>}
-    {(error || result?.provisional || (retried && (pending || result))) && <button type="button" className="btn btn-secondary" aria-disabled={!retry && !needsManual} onClick={needsManual?()=>setEditing(true):retry}>{needsManual?'옆구리 직접 지정':retried && result?.region && !pending && !retry?'자동 확인 완료':'자동 확인 다시 시도'}</button>}
-    {!needsManual && <button type="button" className="btn btn-secondary" onClick={()=>setEditing(true)}>옆구리 직접 지정</button>}
+    {!needsManual && (error || result?.provisional || (retried && (pending || result))) && <button ref={retryButton} type="button" className="btn btn-secondary" aria-disabled={!retry} onClick={retry}>{retried && result?.region && !pending && !retry?'자동 확인 완료':'자동 확인 다시 시도'}</button>}
+    <button ref={manualButton} type="button" className="btn btn-secondary" onClick={()=>setEditing(true)}>옆구리 직접 지정</button>
     {manual && <button type="button" className="btn btn-secondary" onClick={()=>updateManual(null)}>직접 지정 해제</button>}
   </>;
 }

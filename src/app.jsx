@@ -1031,6 +1031,7 @@ const SYNC = {
 
   /* ── 로그인 / 회원가입 / 비밀번호 재설정 ── */
   _store(d, email) {
+    this.loginGeneration=(this.loginGeneration||0)+1;
     try { TRACK.step('signup'); } catch (e) {}   // 이 기기에서 처음 서버에 연결한 순간
     /* 예시로 구경하다가 로그인하면 — 예시는 지우고 내 기록으로 다시 엽니다 */
     const wasDemo = DEMO.on();
@@ -1163,6 +1164,7 @@ const SYNC = {
   },
 
   signOut() {
+    this.loginGeneration=(this.loginGeneration||0)+1;
     this.renewal?.controller.abort();
     this.renewal=null;
     this.saveSes(null);
@@ -1297,7 +1299,7 @@ const SYNC = {
   /* ── 한 번의 동기화 사이클 ── */
   async run(reason = 'manual') {
     if (this.running || !this.active()) return { skipped: true };
-    const syncAccount=this.userId();
+    const syncAccount=this.userId(), loginGeneration=this.loginGeneration;
     // 데이터 모양이 바뀐 새 버전이 나와 있으면, 옛 버전은 서버에 올리지 않습니다
     // (모르는 항목을 덮어써서 다른 기기의 기록을 지우는 것을 막습니다)
     if (VER.blocked()) {
@@ -1326,7 +1328,8 @@ const SYNC = {
       return { sent, got };
     } catch (e) {
       this.running = false;
-      if (this.loggedIn() && this.userId()===syncAccount) this.saveSt({ lastError: (e && e.message) || '동기화 실패' });
+      if (this.loginGeneration===loginGeneration && (!this.loggedIn() || this.userId()===syncAccount))
+        this.saveSt({ lastError: (e && e.message) || '동기화 실패' });
       this.emit();
       return { error: (e && e.message) || '동기화 실패' };
     }
