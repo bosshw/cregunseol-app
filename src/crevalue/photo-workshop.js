@@ -212,24 +212,29 @@ export function createPhotoWorkshop(bridge) {
     const [program, base] = await Promise.all(['worker', 'base'].map(asset => photoAsset(bridge, asset, signal)));
     const [bytes,template] = await Promise.all([program.arrayBuffer(),base.blob()]);
     signal.throwIfAborted();
-    const decode=analysisQueue.then(async()=>{
-      signal.throwIfAborted();
-      const url=URL.createObjectURL(template);
-      try {
-        const base=raster(await loadImage(url,signal),147);
-        signal.throwIfAborted();
-        workerUrl=URL.createObjectURL(new Blob([bytes],{type:'text/javascript'}));
-        return base;
-      } finally { URL.revokeObjectURL(url); }
-    });
-    analysisQueue=decode.catch(()=>{});
-    return decode;
+    return {program:new Blob([bytes],{type:'text/javascript'}),template,base:null,error:null};
   }
-  async function run(photo, signal, base) {
+  async function run(photo, signal, bundle, request) {
     signal.throwIfAborted();
     if (!bridge.isOwner()) throw Error('대표님 계정으로 로그인해 주세요.');
     const cached = results.get(photo);
     if (cached) return cached;
+    if (bundle.error) throw bundle.error;
+    if (!bundle.base) {
+      const url=URL.createObjectURL(bundle.template);
+      try {
+        const base=raster(await loadImage(url,signal),147);
+        signal.throwIfAborted();
+        workerUrl=URL.createObjectURL(bundle.program);
+        bundle.base=base;
+      } catch (error) {
+        if (!signal.aborted) {
+          bundle.error=error;
+          if (resources===request) resources=undefined;
+        }
+        throw error;
+      } finally { URL.revokeObjectURL(url); }
+    }
     const source = await loadImage(photo.dataUrl,signal);
     signal.throwIfAborted();
     const pixels = raster(source, 1400);
@@ -251,7 +256,7 @@ export function createPhotoWorkshop(bridge) {
         else if (data.error) finish(fallback, data.error);
         else finish(data);
       };
-      try { worker.postMessage({ photo:pixels, photoId:photo.id, base }, [pixels.data.buffer]); }
+      try { worker.postMessage({ photo:pixels, photoId:photo.id, base:bundle.base }, [pixels.data.buffer]); }
       catch (error) { finish(null, error.message); }
     });
     signal.throwIfAborted();
@@ -267,12 +272,12 @@ export function createPhotoWorkshop(bridge) {
       if (!hasOriginal(photo)) throw Error('원본 사진을 읽지 못했습니다.');
       if (!resources) resources = loadResources().catch(error => { resources = undefined; throw error; });
       // Fetching bytes for one section must not hold the shared decoder/worker slot.
-      const base = await untilAborted(resources,active);
+      const request=resources, bundle=await untilAborted(request,active);
       // At most one photo per section waits for the shared slot. Another
       // open panel can run before the first panel's remaining photos.
       const task = sectionQueue.then(()=>{
         active.throwIfAborted();
-        const next=analysisQueue.then(()=>run(photo,active,base));
+        const next=analysisQueue.then(()=>run(photo,active,bundle,request));
         analysisQueue=next.catch(()=>{});
         return next;
       });
