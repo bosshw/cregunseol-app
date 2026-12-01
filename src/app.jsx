@@ -1111,20 +1111,29 @@ const SYNC = {
     const s = this.ses();
     if (!s || !s.refresh_token) throw new Error('로그인이 필요해요');
     if (this.renewal?.token===s.refresh_token) return this.renewal.promise;
+    const account=this.userId();
     const controller=new AbortController();
     const renewal={token:s.refresh_token,controller};
     this.renewal=renewal;
     const timer=setTimeout(()=>controller.abort(),25000);
-    const sameSession=()=>{
+    const newerSession=()=>{
       const live=this.ses();
-      return this.renewal===renewal && live?.refresh_token===s.refresh_token && live.access_token===s.access_token;
+      return this.renewal===renewal && !!account && this.userId()===account && !!live?.access_token && !!live.refresh_token &&
+        (live.refresh_token!==s.refresh_token || live.access_token!==s.access_token) && live.expires_at>Date.now()+60000;
+    };
+    const maySave=()=>{
+      if (newerSession()) return false;
+      const live=this.ses();
+      if (controller.signal.aborted || this.renewal!==renewal || live?.refresh_token!==s.refresh_token || live.access_token!==s.access_token)
+        throw new Error('로그인 상태가 바뀌었습니다.');
+      return true;
     };
     renewal.promise=(async()=>{
       try {
         const res=await this.api('/auth/v1/token?grant_type=refresh_token',{
           method:'POST',body:JSON.stringify({refresh_token:s.refresh_token}),signal:controller.signal,
         },false);
-        if (controller.signal.aborted || !sameSession()) throw new Error('로그인 상태가 바뀌었습니다.');
+        if (!maySave()) return;
         if (!res.ok) {
           if ([400,401,403].includes(res.status)) {
             this.saveSes(null);
@@ -1133,8 +1142,12 @@ const SYNC = {
           throw new Error('로그인을 갱신하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
         }
         const d=await res.json();
-        if (controller.signal.aborted || !sameSession()) throw new Error('로그인 상태가 바뀌었습니다.');
+        if (!maySave()) return;
         this.saveSes({...s,access_token:d.access_token,refresh_token:d.refresh_token||s.refresh_token,expires_at:Date.now()+(d.expires_in||3600)*1000});
+      } catch (error) {
+        if (newerSession()) return;
+        if (this.renewal===renewal && controller.signal.aborted) throw new Error('로그인 갱신 시간이 초과되었습니다. 잠시 뒤 다시 시도해 주세요.');
+        throw error;
       } finally {
         clearTimeout(timer);
         if (this.renewal===renewal) this.renewal=null;
@@ -1284,6 +1297,7 @@ const SYNC = {
   /* ── 한 번의 동기화 사이클 ── */
   async run(reason = 'manual') {
     if (this.running || !this.active()) return { skipped: true };
+    const syncAccount=this.userId();
     // 데이터 모양이 바뀐 새 버전이 나와 있으면, 옛 버전은 서버에 올리지 않습니다
     // (모르는 항목을 덮어써서 다른 기기의 기록을 지우는 것을 막습니다)
     if (VER.blocked()) {
@@ -1312,7 +1326,7 @@ const SYNC = {
       return { sent, got };
     } catch (e) {
       this.running = false;
-      this.saveSt({ lastError: (e && e.message) || '동기화 실패' });
+      if (this.loggedIn() && this.userId()===syncAccount) this.saveSt({ lastError: (e && e.message) || '동기화 실패' });
       this.emit();
       return { error: (e && e.message) || '동기화 실패' };
     }

@@ -58,11 +58,15 @@ async function ownerRequest(bridge, url, signal) {
   if (!bridge.isOwner()) throw Error('대표님 계정으로 로그인해 주세요.');
   let check=sessionChecks.get(bridge);
   if (!check) {
-    const deadline=AbortSignal.timeout(25000);
-    check=untilAborted(Promise.resolve().then(()=>bridge.ensure(deadline)),deadline).finally(()=>sessionChecks.delete(bridge));
+    const deadline=AbortSignal.timeout(30000);
+    check=untilAborted(Promise.resolve().then(()=>bridge.ensure()),deadline).finally(()=>sessionChecks.delete(bridge));
     sessionChecks.set(bridge,check);
   }
-  await untilAborted(check,signal);
+  try { await untilAborted(check,signal); }
+  catch (error) {
+    if (signal.aborted) throw error;
+    throw Object.assign(Error(error?.message || '로그인을 갱신하지 못했습니다.'),{sessionFailure:true});
+  }
   signal.throwIfAborted();
   if (!bridge.isOwner()) throw Error('대표님 계정으로 다시 로그인해 주세요.');
   const token = bridge.token();
@@ -87,7 +91,7 @@ export function photoAsset(bridge, name, signal) {
 export async function verifyWorkshopOwner(bridge, signal) {
   try { await photoAsset(bridge,'access',signal); }
   catch (error) {
-    if (signal.aborted || error.denied || !bridge.isOwner() || !bridge.token()) throw error;
+    if (signal.aborted || error.denied || error.sessionFailure || !bridge.isOwner() || !bridge.token()) throw error;
     // An unavailable renderer must not prevent a verified owner from cropping
     // their own local photo. Auth still verifies the bearer on the server.
     const response = await ownerRequest(bridge, new URL('/auth/v1/user',CREVALUE_PHOTO_URL), signal);

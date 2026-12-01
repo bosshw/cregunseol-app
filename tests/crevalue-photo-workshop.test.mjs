@@ -93,6 +93,8 @@ test('manual tools can recover from a renderer outage only for a server-verified
   userId='other';await assert.rejects(verifyWorkshopOwner(bridge,signal),/대표님/);
   status=403;userId='owner';await assert.rejects(verifyWorkshopOwner(bridge,signal),/대표님/);
   assert.equal(authCalls,2);
+  let renewalAttempts=0;bridge.ensure=async()=>{renewalAttempts++;throw Error('갱신 시간 초과');};
+  await assert.rejects(verifyWorkshopOwner(bridge,signal),/갱신 시간 초과/);assert.equal(renewalAttempts,1);assert.equal(authCalls,2);
 });
 
 test('concurrent workshop assets wait for the same owner session renewal',async t=>{
@@ -100,7 +102,7 @@ test('concurrent workshop assets wait for the same owner session renewal',async 
   const built=await transform(source,{format:'esm',define:{CREVALUE_PHOTO_URL:'"https://example.invalid/workshop"',CREVALUE_PHOTO_KEY:'"public-test"'}});
   const {photoAsset}=await import('data:text/javascript;base64,'+Buffer.from(built.code).toString('base64'));
   let finish, checks=0, requests=0;
-  const bridge={isOwner:()=>true,token:()=>'test-session',ensure:deadline=>{assert.ok(deadline instanceof AbortSignal);checks++;return new Promise(resolve=>{finish=resolve;});}};
+  const bridge={isOwner:()=>true,token:()=>'test-session',ensure:()=>{checks++;return new Promise(resolve=>{finish=resolve;});}};
   t.mock.method(globalThis,'fetch',async (_url,options)=>{assert.equal(options.headers.Authorization,'Bearer test-session');requests++;return new Response(null,{status:200});});
   const signal=new AbortController().signal;
   const both=Promise.all(['worker','base'].map(name=>photoAsset(bridge,name,signal)));
@@ -118,7 +120,7 @@ test('normal sync and workshop calls share renewal and a late response cannot re
   const methods=sync.slice(sync.indexOf('  async refresh() {'),sync.indexOf('  /* ── 로컬'));
   const api=new Function('return ({'+methods+'})')();
   let session={access_token:'first',refresh_token:'refresh-a',expires_at:0}, finish, network=0;
-  Object.assign(api,{ses:()=>session,saveSes:value=>{session=value;},saveSt:()=>{},api:()=>{network++;return new Promise(resolve=>{finish=resolve;});}});
+  Object.assign(api,{ses:()=>session,userId:()=>session?.id || '',saveSes:value=>{session=value;},saveSt:()=>{},api:()=>{network++;return new Promise(resolve=>{finish=resolve;});}});
   const first=api.ensureSession(),second=api.ensureSession();
   assert.equal(network,1);
   finish(Response.json({access_token:'second',refresh_token:'refresh-b',expires_in:3600}));
@@ -129,4 +131,8 @@ test('normal sync and workshop calls share renewal and a late response cannot re
   session={access_token:'other',refresh_token:'refresh-c',expires_at:0};
   const stopped=api.ensureSession();finish(new Response(null,{status:503}));
   await assert.rejects(stopped);assert.equal(session.access_token,'other');
+  session.id='same-fixture-account';
+  const fromTab=api.ensureSession();
+  session={...session,access_token:'from-another-tab',refresh_token:'newer-refresh',expires_at:Date.now()+3600000};
+  finish(new Response(null,{status:401}));await fromTab;assert.equal(session.access_token,'from-another-tab');
 });
