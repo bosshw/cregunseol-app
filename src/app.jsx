@@ -1107,22 +1107,23 @@ const SYNC = {
     return m;
   },
 
-  async refresh() {
+  async refresh(signal) {
     const s = this.ses();
     if (!s || !s.refresh_token) throw new Error('로그인이 필요해요');
     const res = await this.api('/auth/v1/token?grant_type=refresh_token', {
       method: 'POST',
       body: JSON.stringify({ refresh_token: s.refresh_token }),
+      signal,
     }, false);
     if (!res.ok) { this.saveSes(null); throw new Error('로그인이 만료됐어요. 다시 로그인해 주세요'); }
     const d = await res.json();
     this.saveSes({ ...s, access_token: d.access_token, refresh_token: d.refresh_token || s.refresh_token, expires_at: Date.now() + (d.expires_in || 3600) * 1000 });
   },
 
-  async ensureSession() {
+  async ensureSession(signal) {
     const s = this.ses();
     if (!s) throw new Error('로그인이 필요해요');
-    if (!s.expires_at || s.expires_at - Date.now() < 60000) await this.refresh();
+    if (!s.expires_at || s.expires_at - Date.now() < 60000) await this.refresh(signal);
   },
 
   signOut() {
@@ -5863,9 +5864,9 @@ const loadExtras = () => loadScriptOnce('./extras.min.js', 'CREG_EXTRAS');
 const canUseCrevalue = () => !DEMO.on() && SYNC.userId() === OWNER_UID;
 const CREVALUE_BRIDGE = {
   isOwner: canUseCrevalue,
-  async ensure() {
+  async ensure(signal) {
     if (!canUseCrevalue()) throw new Error('대표님 전용 기능입니다.');
-    await SYNC.ensureSession();
+    await SYNC.ensureSession(signal);
   },
   token: () => SYNC.ses()?.access_token || '',
   animals: () => DB.getIndividuals().map(g => {

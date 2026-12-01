@@ -100,11 +100,14 @@ test('concurrent workshop assets wait for the same owner session renewal',async 
   const built=await transform(source,{format:'esm',define:{CREVALUE_PHOTO_URL:'"https://example.invalid/workshop"',CREVALUE_PHOTO_KEY:'"public-test"'}});
   const {photoAsset}=await import('data:text/javascript;base64,'+Buffer.from(built.code).toString('base64'));
   let finish, checks=0, requests=0;
-  const bridge={isOwner:()=>true,token:()=>'test-session',ensure:()=>{checks++;return new Promise(resolve=>{finish=resolve;});}};
+  const bridge={isOwner:()=>true,token:()=>'test-session',ensure:deadline=>{assert.ok(deadline instanceof AbortSignal);checks++;return new Promise(resolve=>{finish=resolve;});}};
   t.mock.method(globalThis,'fetch',async (_url,options)=>{assert.equal(options.headers.Authorization,'Bearer test-session');requests++;return new Response(null,{status:200});});
   const signal=new AbortController().signal;
   const both=Promise.all(['worker','base'].map(name=>photoAsset(bridge,name,signal)));
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(checks,1);assert.equal(requests,0);
-  finish();await both;assert.equal(requests,2);
+  const closed=new AbortController();
+  const abandoned=photoAsset(bridge,'access',closed.signal);closed.abort();
+  await assert.rejects(abandoned,{name:'AbortError'});
+  finish();await both;assert.equal(checks,1);assert.equal(requests,2);
 });

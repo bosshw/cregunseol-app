@@ -58,10 +58,11 @@ async function ownerRequest(bridge, url, signal) {
   if (!bridge.isOwner()) throw Error('대표님 계정으로 로그인해 주세요.');
   let check=sessionChecks.get(bridge);
   if (!check) {
-    check=Promise.resolve().then(()=>bridge.ensure()).finally(()=>sessionChecks.delete(bridge));
+    const deadline=AbortSignal.timeout(25000);
+    check=untilAborted(Promise.resolve().then(()=>bridge.ensure(deadline)),deadline).finally(()=>sessionChecks.delete(bridge));
     sessionChecks.set(bridge,check);
   }
-  await check;
+  await untilAborted(check,signal);
   signal.throwIfAborted();
   if (!bridge.isOwner()) throw Error('대표님 계정으로 다시 로그인해 주세요.');
   const token = bridge.token();

@@ -67,7 +67,8 @@ function Original({photo, box, label, point, onPoint}) {
 
 function Crop({photo, box, label}) {
   const [ratio,setRatio]=useState(null), [error,setError]=useState(false);
-  const frame={aspectRatio:String(ratio ? ratio*box.width/box.height : 1)};
+  const aspect=ratio ? ratio*box.width/box.height : 1;
+  const frame={aspectRatio:String(aspect),width:'min(100%, '+62*aspect+'vh, '+640*aspect+'px)'};
   const position={width:100/box.width+'%',left:-100*box.x/box.width+'%',top:-100*box.y/box.height+'%'};
   return <>{error && <p role="alert">원본 사진을 읽지 못했습니다.</p>}
     <div role="img" aria-label={label+' 원본 옆구리 확대'} className="cv-source-crop" style={frame}>
