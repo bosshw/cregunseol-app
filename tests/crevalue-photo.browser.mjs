@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createHash} from 'node:crypto';
+import {gunzipSync} from 'node:zlib';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -12,8 +13,10 @@ if (!home) throw Error('홈페이지 프로젝트의 경로를 입력해 주세�
 const qa=path.join(root,'.crevalue-qa','photo-workshop');
 await mkdir(qa,{recursive:true});
 const photos=[1,2,4].map(n=>path.join(home,'public/photo-workshop','photo'+n+'.webp'));
-const worker=await readFile(path.join(home,'dist/client/_next/static/auto-photo-worker-Bza5gQqe.js'));
-const pack=await readFile(path.join(root,'supabase/functions/crevalue-photo-workshop/assets.ts'),'utf8');
+
+const pack=await readFile(path.join(root,'supabase/functions/crevalue-photo-workshop/assets.ts'),'utf8').catch(error=>{if(error.code==='ENOENT')throw Error('먼저 scripts/crevalue/pack-photo-workshop.mjs에 같은 홈페이지 경로를 주어 비공개 템플릿을 준비해 주세요.');throw error;});
+const worker=gunzipSync(Buffer.from(JSON.parse(pack.match(/export const workerGzip = ("[^"]+")/)[1]),'base64'));
+assert.equal(createHash('sha256').update(worker).digest('hex'),'4bd6c06830d294f5280593a6457de7e7e812e4fb598ccc432d9620afadff7061');
 const base=Buffer.from(JSON.parse(pack.match(/export const templatePng = ("[^"]+")/)[1]),'base64');
 const profile=profileFor(['lilly']);
 const jobs=await Promise.all(photos.slice(0,2).map(async (file,i)=>{
@@ -26,16 +29,19 @@ const server=createServer(async(req,res)=>{
   const pathname=new URL(req.url,'http://localhost').pathname.replace(/^\/cregunseol-app\//,'');
   if (!pathname) {res.setHeader('Content-Type','text/html;charset=utf-8');res.end(html);return;}
   if (!['vendor/preact-shim.min.js','crevalue.min.js'].includes(pathname)) {res.writeHead(404);res.end();return;}
-  res.setHeader('Content-Type','application/javascript');res.end(await readFile(path.join(root,pathname)));
+  try {const data=await readFile(path.join(root,pathname));res.setHeader('Content-Type','application/javascript');res.end(data);}
+  catch {res.writeHead(500);res.end('Fixture script unavailable');}
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const origin='http://127.0.0.1:'+server.address().port, url=origin+'/cregunseol-app/';
-const browser=await chromium.launch({channel:'chrome',headless:true});
+let browser;
 try {
+  browser=await chromium.launch({channel:'chrome',headless:true});
   const page=await browser.newPage({viewport:{width:390,height:844},locale:'ko-KR'});
   const requests=[],errors=[];
   let allowed=true;
   page.on('pageerror',e=>errors.push(e.message));
+  page.on('request',req=>{if(/^https?:/.test(req.url()))requests.push([req.method(),new URL(req.url()).pathname,!!req.postDataBuffer()]);});
   await page.addInitScript(({jobs})=>{
     window.owner=true; window.saves=[];
     window.bridge={isOwner:()=>window.owner, ensure:async()=>{},token:()=> 'fixture', animals:()=>[],
@@ -48,10 +54,9 @@ try {
     if (target.origin===origin) return route.continue();
     if (!target.pathname.endsWith('/functions/v1/crevalue-photo-workshop')) return route.abort();
     const asset=target.searchParams.get('asset');
-    requests.push([request.method(),asset,request.postData()]);
     const headers={'Access-Control-Allow-Origin':origin,'Cache-Control':'no-store'};
-    if (!allowed) return route.fulfill({status:403,headers});
     if (request.method()==='OPTIONS') return route.fulfill({status:204,headers:{...headers,'Access-Control-Allow-Headers':'authorization, apikey','Access-Control-Allow-Methods':'GET, OPTIONS'}});
+    if (!allowed) return route.fulfill({status:403,headers});
     assert.equal(request.headers().authorization,'Bearer fixture');
     return route.fulfill(asset==='access'?{status:204,headers}:{status:200,headers,body:asset==='worker'?worker:base,contentType:asset==='worker'?'text/javascript':'image/png'});
   });
@@ -64,6 +69,7 @@ try {
   const cols=quick.locator('.cv-evidence-col');
   for(const col of await cols.all()) await col.getByRole('status').filter({hasText:/자동으로 찾은|자동 확인이 어렵/}).waitFor({timeout:95000});
   const automatic=await quick.getByRole('img',{name:/원본 옆구리 확대/}).count();
+  assert.equal(automatic,2);
   await quick.getByRole('button',{name:'원본 보기',exact:true}).click();
   assert.equal(await quick.getByRole('img',{name:/원본 사진/}).count(),2);
   const uploaded=await cols.first().getByRole('img',{name:/원본 사진/}).evaluate(async img=>{
@@ -97,10 +103,12 @@ try {
   assert.equal(await saved.getByRole('button',{name:'오른쪽 옆구리 사진으로 확인'}).count(),0);
   await saved.getByRole('button',{name:'왼쪽 옆구리',exact:true}).click();
   await saved.getByRole('button',{name:'촬영 방향 다시 지정'}).waitFor();
-  assert.equal(await page.locator('.cv-score').count(),0);
+  assert.equal(await page.locator('.cv-table').count(),0);
+  assert.equal(await page.getByText(/왼쪽 (?:\d+|보류)점 \/ 오른쪽/).count(),0);
   assert.equal(await page.evaluate(()=>window.saves.length),0);
   await page.getByRole('button',{name:'평가 기록',exact:true}).click();
   await page.locator('summary').filter({hasText:'시험 0'}).click();
+  await page.locator('.cv-trait .cv-muted').filter({hasText:/근거 사진:\s*#1$/}).first().waitFor();
   await page.getByText('우리 아이 사진 캐릭터',{exact:true}).click();
   await page.getByAltText('이 아이의 무늬를 옮긴 크레 캐릭터').waitFor({timeout:95000});
   await page.locator('.cv-portrait').screenshot({path:path.join(qa,'portrait.png')});
@@ -121,8 +129,12 @@ try {
   await trait.locator('select').selectOption('2');await trait.locator('input').fill('원본 무늬 확인');
   await manual.getByRole('button',{name:'수동 평가 저장'}).click();
   await page.locator('.cv-trait .cv-muted').filter({hasText:/근거 사진:\s*#1$/}).first().waitFor();
+  await page.getByRole('button',{name:'사진 1 제외'}).click();
+  await page.getByText('이 평가에 사용한 원본 사진',{exact:true}).click();
+  await page.getByAltText('이 평가의 근거 사진 1').waitFor();
+  await page.locator('.cv-trait .cv-muted').filter({hasText:/근거 사진:\s*#1$/}).first().waitFor();
   assert.ok(requests.every(([method,,body])=>['GET','OPTIONS'].includes(method)&&!body));
   assert.deepEqual(errors,[]);
   const result={automaticOutOfTwo:automatic,manualCrop:true,originalBytesPreserved:true,manualAndDirectionSurviveSwitch:true,failedReplacementPreservesPhoto:true,oppositeSideEmpty:true,legacySideConfirmation:true,blindScoresHidden:true,sourcePhotoNumberAfterReload:true,avatar,nonOwnerBlocked:true,photoUploadRequests:0};
   await writeFile(path.join(qa,'result.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
-} finally {await browser.close();await new Promise(resolve=>server.close(resolve));}
+} finally {try {await browser?.close();} finally {await new Promise(resolve=>server.close(resolve));}}

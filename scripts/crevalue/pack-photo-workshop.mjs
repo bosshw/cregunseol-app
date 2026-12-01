@@ -7,7 +7,7 @@ import { publicConfig } from './server.mjs';
 
 // Build the private function with the exact photo workshop that produced the village portraits.
 const site = process.argv[2];
-if (!site) throw new Error('홈페이지 빌드 폴더의 경로를 입력해 주세요.');
+if (!site) throw new Error('dist와 public이 있는 홈페이지 프로젝트 폴더를 지정해 주세요.');
 const worker = await readFile(path.join(site, 'dist/client/_next/static/auto-photo-worker-Bza5gQqe.js'));
 const template = await readFile(path.join(site, 'public/morphs/buckskin.png'));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');

@@ -3,7 +3,23 @@ import {readFile} from 'node:fs/promises';
 import {gzipSync} from 'node:zlib';
 import {test} from 'node:test';
 import {transform} from 'esbuild';
-import {canLabelSide, commonSide, flankRegion, regionFromCorners} from '../src/crevalue/photo-workshop.js';
+import {canLabelSide, commonSide, comparisonImageType, flankRegion, regionFromCorners} from '../src/crevalue/photo-workshop.js';
+
+test('check still-image dimensions before starting a browser decoder',()=>{
+  const png=new ArrayBuffer(45), view=new DataView(png), pngBytes=new Uint8Array(png);
+  view.setUint32(0,0x89504e47);view.setUint32(4,0x0d0a1a0a);view.setUint32(8,13);
+  pngBytes.set(Buffer.from('IHDR'),12);pngBytes.set(Buffer.from('IDAT'),37);
+  view.setUint32(16,8000);view.setUint32(20,5000);
+  assert.equal(comparisonImageType(png),'image/png');
+  view.setUint32(20,5001);assert.throws(()=>comparisonImageType(png),/4천만/);
+  view.setUint32(20,5000);pngBytes.set(Buffer.from('acTL'),37);assert.throws(()=>comparisonImageType(png),/정지 사진/);
+  const webp=new Uint8Array(30);webp.set(Buffer.from('RIFF'));webp.set(Buffer.from('WEBPVP8X'),8);
+  assert.equal(comparisonImageType(webp.buffer),'image/webp');
+  webp[20]=2;assert.throws(()=>comparisonImageType(webp.buffer),/정지 사진/);
+  const jpeg=Uint8Array.from([255,216,255,225,0,3,0,255,194,0,8,8,0,48,0,64,1]);
+  assert.equal(comparisonImageType(jpeg.buffer),'image/jpeg');
+  assert.throws(()=>comparisonImageType(new ArrayBuffer(2)),/JPG/);
+});
 
 test('only a confident, separately identified flank of this photo can become an automatic original crop', () => {
   const stroke={radius:.01,points:[[.2,.3],[.65,.75]]};
@@ -37,7 +53,7 @@ test('private function authenticates every asset, including the access check, be
   const dummyDeno={env:{get:()=> 'https://test.invalid'}};
   let verifiedId='someone-else', authUp=true, checks=0;
   const verify=async(url,{headers})=>{
-    assert.ok(url.endsWith('/auth/v1/user')); assert.ok(headers.authorization.startsWith('Bearer ')); checks++;
+    assert.ok(url.endsWith('/auth/v1/user')); assert.equal(headers.authorization,verifiedId==='owner-fixture'?'Bearer valid':'Bearer ordinary'); checks++;
     return Response.json({id:verifiedId},{status:authUp?200:503});
   };
   const binary=Buffer.from('test worker'), template=Buffer.from('test template');

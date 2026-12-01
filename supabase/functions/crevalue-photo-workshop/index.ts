@@ -34,6 +34,7 @@ Deno.serve(async (req: Request) => {
   const asset = new URL(req.url).searchParams.get('asset');
   if (asset === 'access') return new Response(null, { status: 204, headers });
   if (asset !== 'worker' && asset !== 'base') return new Response(null, { status: 404, headers });
+  if (asset === 'worker') headers.set('Link', '<https://bosshw.github.io/cregunseol-app/supabase/functions/crevalue-photo-workshop/opencv-LICENSE.txt>; rel="license"');
   headers.set('Content-Type', asset === 'base' ? 'image/png' : 'text/javascript; charset=utf-8');
   const raw = atob(asset === 'base' ? templatePng : workerGzip);
   const bytes = new Uint8Array(raw.length);
