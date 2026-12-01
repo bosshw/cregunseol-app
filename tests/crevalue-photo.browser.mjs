@@ -6,6 +6,7 @@ import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
+import {publicConfig} from '../scripts/crevalue/server.mjs';
 import {profileFor, scoreObservation} from '../src/crevalue/engine.js';
 
 const root=fileURLToPath(new URL('../',import.meta.url)), home=process.argv[2];
@@ -18,6 +19,7 @@ const pack=await readFile(path.join(root,'supabase/functions/crevalue-photo-work
 const worker=gunzipSync(Buffer.from(JSON.parse(pack.match(/export const workerGzip = ("[^"]+")/)[1]),'base64'));
 assert.equal(createHash('sha256').update(worker).digest('hex'),'4bd6c06830d294f5280593a6457de7e7e812e4fb598ccc432d9620afadff7061');
 const base=Buffer.from(JSON.parse(pack.match(/export const templatePng = ("[^"]+")/)[1]),'base64');
+const workshopEndpoint=new URL('/functions/v1/crevalue-photo-workshop',(await publicConfig()).url);
 const profile=profileFor(['lilly']);
 const jobs=await Promise.all(photos.slice(0,2).map(async (file,i)=>{
   const photo={id:'photo-'+i,angle:i?'미지정':'좌측',fired:'미확인',dataUrl:'data:image/webp;base64,'+(await readFile(file)).toString('base64')};
@@ -41,7 +43,11 @@ try {
   const requests=[],errors=[];
   let allowed=true;
   page.on('pageerror',e=>errors.push(e.message));
-  page.on('request',req=>{if(/^https?:/.test(req.url()))requests.push([req.method(),new URL(req.url()).pathname,!!req.postDataBuffer()]);});
+  page.on('request',req=>{
+    const target=new URL(req.url()); if(!['http:','https:'].includes(target.protocol))return;
+    const expected=target.href==='http://127.0.0.1:4264/api/status' || (target.origin===origin ? !target.search && ['/cregunseol-app/','/cregunseol-app/crevalue.min.js','/cregunseol-app/vendor/preact-shim.min.js','/favicon.ico'].includes(target.pathname) : target.origin===workshopEndpoint.origin && target.pathname===workshopEndpoint.pathname && /^\?asset=(access|worker|base)$/.test(target.search));
+    requests.push([req.method(),expected,!!req.postDataBuffer(),target.origin===origin?'fixture':target.origin===workshopEndpoint.origin?'workshop':target.hostname==='127.0.0.1'?'local':'other',target.pathname.slice(0,90),[...target.searchParams.keys()].length]);
+  });
   await page.addInitScript(({jobs})=>{
     window.owner=true; window.saves=[];
     window.bridge={isOwner:()=>window.owner, ensure:async()=>{},token:()=> 'fixture', animals:()=>[],
@@ -130,10 +136,12 @@ try {
   await manual.getByRole('button',{name:'수동 평가 저장'}).click();
   await page.locator('.cv-trait .cv-muted').filter({hasText:/근거 사진:\s*#1$/}).first().waitFor();
   await page.getByRole('button',{name:'사진 1 제외'}).click();
-  await page.getByText('이 평가에 사용한 원본 사진',{exact:true}).click();
-  await page.getByAltText('이 평가의 근거 사진 1').waitFor();
+  await page.getByText('이 평가에 사용한 사진',{exact:true}).click();
+  const evidenceImage=page.getByAltText('이 평가의 근거 사진 1');
+  await evidenceImage.waitFor();
+  assert.equal(await evidenceImage.evaluate(async img=>{await img.decode();return img.naturalWidth>0 && img.currentSrc===window.saves.find(([kind])=>kind==='crevalue')[1].photos[0].dataUrl;}),true);
   await page.locator('.cv-trait .cv-muted').filter({hasText:/근거 사진:\s*#1$/}).first().waitFor();
-  assert.ok(requests.every(([method,,body])=>['GET','OPTIONS'].includes(method)&&!body));
+  assert.deepEqual(requests.filter(([method,expected,body])=>!expected || !['GET','OPTIONS'].includes(method) || body),[]);
   assert.deepEqual(errors,[]);
   const result={automaticOutOfTwo:automatic,manualCrop:true,originalBytesPreserved:true,manualAndDirectionSurviveSwitch:true,failedReplacementPreservesPhoto:true,oppositeSideEmpty:true,legacySideConfirmation:true,blindScoresHidden:true,sourcePhotoNumberAfterReload:true,avatar,nonOwnerBlocked:true,photoUploadRequests:0};
   await writeFile(path.join(qa,'result.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));

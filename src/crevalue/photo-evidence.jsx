@@ -37,10 +37,10 @@ function usePhoto(workshop, photo) {
   useEffect(() => {
     if (!photo) return;
     const controller = new AbortController();
-    setState({photo});
+    setState(prior=>({photo, result:prior.photo===photo ? prior.result : null, pending:true}));
     workshop.analyze(photo, controller.signal).then(result => {
       if (!controller.signal.aborted) setState({photo, result});
-    }).catch(error => { if (!controller.signal.aborted) setState({photo, error:error.message}); });
+    }).catch(error => { if (!controller.signal.aborted) setState(prior=>({photo, result:prior.photo===photo ? prior.result : null, error:error.message})); });
     return () => controller.abort();
   }, [workshop, photo, attempt]);
   return {...(state.photo === photo ? state : {}), retry:()=>setAttempt(v=>v+1)};
@@ -85,14 +85,8 @@ function Crop({photo, box, label}) {
   return <>{error && <p role="alert">원본 사진을 읽지 못했습니다.</p>}<canvas ref={ref} role="img" aria-label={label+' 원본 옆구리 확대'}/></>;
 }
 
-function sliderBox(box) {
-  const percent = v => Math.round(v*100)/100;
-  const x=percent(box.x), y=percent(box.y);
-  return {x,y,width:percent(box.x+box.width)-x,height:percent(box.y+box.height)-y};
-}
-
 function RegionEditor({photo, label, initial, onSave, onCancel}) {
-  const [draft, setDraft] = useState(()=>sliderBox(initial || initialBox)), [point, setPoint] = useState(null);
+  const [draft, setDraft] = useState(initial || initialBox), [point, setPoint] = useState(null);
   const [changed, setChanged] = useState(false), [message, setMessage] = useState('');
   const left = draft.x, top = draft.y, right = left+draft.width, bottom = top+draft.height;
   function pick(next) {
@@ -100,7 +94,17 @@ function RegionEditor({photo, label, initial, onSave, onCancel}) {
     const box = regionFromCorners(point, next);
     setPoint(null);
     if (!box) { setMessage('두 모서리를 조금 더 떨어뜨려 선택해 주세요.'); return; }
-    setDraft(sliderBox(box)); setChanged(true); setMessage('');
+    setDraft(box); setChanged(true); setMessage('');
+  }
+  function moveEdge(change,value) {
+    setDraft(change(value)); setChanged(true); setPoint(null); setMessage('');
+  }
+  function keyEdge(event,change,value,min,max) {
+    const increments={ArrowLeft:-.01,ArrowDown:-.01,ArrowRight:.01,ArrowUp:.01,PageDown:-.1,PageUp:.1};
+    const next=event.key==='Home' ? min : event.key==='End' ? max : value+increments[event.key];
+    if (!Number.isFinite(next)) return;
+    event.preventDefault();
+    moveEdge(change,Math.max(min,Math.min(max,next)));
   }
   const edges = [
     ['왼쪽', left, 0, right-.02, v=>({...draft,x:v,width:right-v})],
@@ -113,15 +117,15 @@ function RegionEditor({photo, label, initial, onSave, onCancel}) {
     <Original photo={photo} label={label} box={draft} point={point} onPoint={pick}/>
     {message && <p role="status">{message}</p>}
     <div className="cv-edges">{edges.map(([name, value, min, max, change]) =>
-      <label key={name}>{name}<input type="range" aria-label={label+' '+name+' 경계'} min={Math.ceil(min*100-.001)} max={Math.floor(max*100+.001)} value={Math.round(value*100)}
-        onChange={event=>{setDraft(change(Number(event.target.value)/100));setChanged(true);setPoint(null);setMessage('');}}/></label>)}</div>
+      <label key={name}>{name}<input type="range" aria-label={label+' '+name+' 경계'} min={min*100} max={max*100} step="any" value={value*100}
+        onKeyDown={event=>keyEdge(event,change,value,min,max)} onChange={event=>moveEdge(change,Number(event.target.value)/100)}/></label>)}</div>
     <button className="btn btn-primary" type="button" disabled={!changed || !!point} onClick={()=>onSave(draft)}>이 영역으로 보기</button>
     <button className="btn btn-secondary" type="button" onClick={onCancel}>취소</button>
   </div>;
 }
 
 function FlankPhoto({workshop, photo, label, zoom, onZoom, regions}) {
-  const {result, error, retry} = usePhoto(workshop, photo);
+  const {result, error, retry, pending} = usePhoto(workshop, photo);
   const [manual,setManual] = useState(()=>regions.get(photo) || null), [editing,setEditing] = useState(false);
   function updateManual(value) {
     if (value) {regions.set(photo,value);onZoom();} else regions.delete(photo);
@@ -134,7 +138,7 @@ function FlankPhoto({workshop, photo, label, zoom, onZoom, regions}) {
     <p className="cv-muted" role="status">{manual ? '직접 지정한 옆구리' : result?.region ? '자동으로 찾은 옆구리 후보' :
       error || result ? '자동 확인이 어렵습니다. 원본에서 보이는 옆구리를 지정해 주세요.' : '원본에서 옆구리를 찾고 있습니다.'}</p>
     {error && <p className="cv-muted">{error}</p>}
-    {(error || result?.provisional) && <button type="button" className="btn btn-secondary" onClick={retry}>자동 확인 다시 시도</button>}
+    {(error || result?.provisional) && <button type="button" className="btn btn-secondary" disabled={pending} onClick={retry}>자동 확인 다시 시도</button>}
     <button type="button" className="btn btn-secondary" onClick={()=>setEditing(true)}>옆구리 직접 지정</button>
     {manual && <button type="button" className="btn btn-secondary" onClick={()=>updateManual(null)}>직접 지정 해제</button>}
   </>;
@@ -220,12 +224,12 @@ function ResultPortrait({workshop, photos, preferred=[]}) {
   const available = photos.filter(hasOriginal);
   const [chosen,setChosen] = useState('');
   const photo = available.find(p=>p.id===chosen) || available.find(p=>preferred.includes(p.id)) || available[0];
-  const {result,error,retry} = usePhoto(workshop,photo);
+  const {result,error,retry,pending} = usePhoto(workshop,photo);
   if (!photo) return <p>이 평가에 저장된 원본 사진이 없습니다.</p>;
   return <div className="cv-portrait">
     {available.length>1 && <label>캐릭터에 쓸 사진<select className="input" value={photo.id} onChange={e=>setChosen(e.target.value)}>{available.map((p,i)=><option key={p.id} value={p.id}>사진 {i+1} · {p.angle||'미지정'}</option>)}</select></label>}
     <div><img src={photo.dataUrl} alt="캐릭터에 사용한 원본 사진"/>{result && <img src={result.avatar} alt="이 아이의 무늬를 옮긴 크레 캐릭터"/>}</div>
-    <p role="status" className="cv-muted">{error || (result?'캐릭터에는 사진 속 무늬를 옮겼습니다. 외형 평가는 원본 사진을 사용합니다.':'사진 무늬로 캐릭터를 만들고 있습니다.')}</p>
-    {(error || result?.provisional) && <button type="button" className="btn btn-secondary" onClick={retry}>캐릭터 다시 만들기</button>}
+    <p role="status" className="cv-muted">{error || (pending?'사진 무늬로 캐릭터를 만들고 있습니다.':result?.provisional?'변환이 중단되어 미리보기를 표시합니다.':result?'캐릭터에는 사진 속 무늬를 옮겼습니다. 외형 평가는 평가 사진을 사용합니다.':'사진을 준비하고 있습니다.')}</p>
+    {(error || result?.provisional) && <button type="button" className="btn btn-secondary" disabled={pending} onClick={retry}>캐릭터 다시 만들기</button>}
   </div>;
 }

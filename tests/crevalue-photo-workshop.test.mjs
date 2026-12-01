@@ -52,8 +52,9 @@ test('private function authenticates every asset, including the access check, be
   const make=new Function(compiled.code+';return make;')();
   const dummyDeno={env:{get:()=> 'https://test.invalid'}};
   let verifiedId='someone-else', authUp=true, checks=0;
+  const forwarded=[];
   const verify=async(url,{headers})=>{
-    assert.ok(url.endsWith('/auth/v1/user')); assert.equal(headers.authorization,verifiedId==='owner-fixture'?'Bearer valid':'Bearer ordinary'); checks++;
+    assert.ok(url.endsWith('/auth/v1/user')); forwarded.push([headers.authorization,verifiedId==='owner-fixture'?'Bearer valid':'Bearer ordinary']); checks++;
     return Response.json({id:verifiedId},{status:authUp?200:503});
   };
   const binary=Buffer.from('test worker'), template=Buffer.from('test template');
@@ -74,6 +75,7 @@ test('private function authenticates every asset, including the access check, be
   assert.equal((await call('access','valid','http://localhost.example:4264')).status,403);
   authUp=false;
   assert.equal((await call('worker','valid')).status,503);
+  for (const [actual,expected] of forwarded) assert.equal(actual,expected);
 });
 
 test('manual tools can recover from a renderer outage only for a server-verified owner',async t=>{

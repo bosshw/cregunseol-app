@@ -155,7 +155,14 @@ export function comparisonImageType(buffer) {
 async function preparePhoto(file, angle, signal) {
   signal?.throwIfAborted();
   if (file.size > 25*1024*1024) throw Error('사진 한 장은 25MB 이하로 선택해 주세요.');
-  const type = comparisonImageType(await file.arrayBuffer());
+  const reader=new FileReader();
+  const read=new Promise((resolve,reject)=>{
+    reader.onload=()=>resolve(reader.result);
+    reader.onerror=()=>reject(reader.error);
+    reader.onabort=()=>reject(signal?.reason || new DOMException('사진 선택 취소','AbortError'));
+    reader.readAsArrayBuffer(file);
+  });
+  const type = comparisonImageType(await untilAborted(read,signal,()=>reader.abort()));
   signal?.throwIfAborted();
   const dataUrl = URL.createObjectURL(file.slice(0,file.size,type));
   try {
@@ -199,7 +206,7 @@ function portraitUrl(image) {
 // image at a time so a phone never runs two OpenCV heaps at once.
 export function createPhotoWorkshop(bridge) {
   const lifetime = new AbortController(), results = new WeakMap();
-  let resources, workerUrl;
+  let resources, workerUrl, sectionQueue = Promise.resolve();
   async function loadResources() {
     const signal = lifetime.signal;
     const [program, base] = await Promise.all(['worker', 'base'].map(asset => photoAsset(bridge, asset, signal)));
@@ -212,14 +219,12 @@ export function createPhotoWorkshop(bridge) {
       return template;
     } finally { URL.revokeObjectURL(templateUrl); }
   }
-  async function run(photo, signal) {
+  async function run(photo, signal, base) {
     signal.throwIfAborted();
     if (!bridge.isOwner()) throw Error('대표님 계정으로 로그인해 주세요.');
     const cached = results.get(photo);
     if (cached) return cached;
-    if (!hasOriginal(photo)) throw Error('원본 사진을 읽지 못했습니다.');
-    if (!resources) resources = loadResources().catch(error => { resources = undefined; throw error; });
-    const [base, source] = await Promise.all([untilAborted(resources,signal), loadImage(photo.dataUrl,signal)]);
+    const source = await loadImage(photo.dataUrl,signal);
     signal.throwIfAborted();
     const pixels = raster(source, 1400);
     const result = await new Promise((resolve, reject) => {
@@ -249,10 +254,23 @@ export function createPhotoWorkshop(bridge) {
     return value;
   }
   return {
-    analyze(photo, signal) {
+    async analyze(photo, signal) {
       const active = anySignal([signal, lifetime.signal]);
-      const task = analysisQueue.then(() => run(photo, active));
-      analysisQueue = task.catch(() => {});
+      active.throwIfAborted();
+      if (!bridge.isOwner()) throw Error('대표님 계정으로 로그인해 주세요.');
+      if (!hasOriginal(photo)) throw Error('원본 사진을 읽지 못했습니다.');
+      if (!resources) resources = loadResources().catch(error => { resources = undefined; throw error; });
+      // Fetching bytes for one section must not hold the shared decoder/worker slot.
+      const base = await untilAborted(resources,active);
+      // At most one photo per section waits for the shared slot. Another
+      // open panel can run before the first panel's remaining photos.
+      const task = sectionQueue.then(()=>{
+        active.throwIfAborted();
+        const next=analysisQueue.then(()=>run(photo,active,base));
+        analysisQueue=next.catch(()=>{});
+        return next;
+      });
+      sectionQueue=task.catch(()=>{});
       return task;
     },
     dispose() { lifetime.abort(); if (workerUrl) URL.revokeObjectURL(workerUrl); },
