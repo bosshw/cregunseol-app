@@ -13,7 +13,7 @@ const root=fileURLToPath(new URL('../',import.meta.url)), home=process.argv[2];
 if (!home) throw Error('홈페이지 프로젝트의 경로를 입력해 주세요.');
 const qa=path.join(root,'.crevalue-qa','photo-workshop');
 await mkdir(qa,{recursive:true});
-const photos=[1,2,4].map(n=>path.join(home,'public/photo-workshop','photo'+n+'.webp'));
+const photos=[1,2].map(n=>path.join(home,'public/photo-workshop','photo'+n+'.webp'));
 
 const pack=await readFile(path.join(root,'supabase/functions/crevalue-photo-workshop/assets.ts'),'utf8').catch(error=>{if(error.code==='ENOENT')throw Error('먼저 scripts/crevalue/pack-photo-workshop.mjs에 같은 홈페이지 경로를 주어 비공개 템플릿을 준비해 주세요.');throw error;});
 const worker=gunzipSync(Buffer.from(JSON.parse(pack.match(/export const workerGzip = ("[^"]+")/)[1]),'base64'));

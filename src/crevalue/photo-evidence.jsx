@@ -33,7 +33,7 @@ export function PhotoSection({title, bridge, children}) {
 
 function usePhoto(workshop, photo) {
   const [state, setState] = useState({});
-  const [attempt, setAttempt] = useState(0);
+  const [retryFor, setRetryFor] = useState(null);
   useEffect(() => {
     if (!photo) return;
     const controller = new AbortController();
@@ -42,8 +42,8 @@ function usePhoto(workshop, photo) {
       if (!controller.signal.aborted) setState({photo, result});
     }).catch(error => { if (!controller.signal.aborted) setState(prior=>({photo, result:prior.photo===photo ? prior.result : null, error:error.message})); });
     return () => controller.abort();
-  }, [workshop, photo, attempt]);
-  return {...(state.photo === photo ? state : {}), retry:()=>setAttempt(v=>v+1)};
+  }, [workshop, photo, retryFor]);
+  return {...(state.photo === photo ? state : {}), retried:retryFor?.photo===photo, retry:()=>setRetryFor({photo})};
 }
 
 function boxStyle(box) {
@@ -125,7 +125,7 @@ function RegionEditor({photo, label, initial, onSave, onCancel}) {
 }
 
 function FlankPhoto({workshop, photo, label, zoom, onZoom, regions}) {
-  const {result, error, retry, pending} = usePhoto(workshop, photo);
+  const {result, error, retry, retried, pending} = usePhoto(workshop, photo);
   const [manual,setManual] = useState(()=>regions.get(photo) || null), [editing,setEditing] = useState(false);
   function updateManual(value) {
     if (value) {regions.set(photo,value);onZoom();} else regions.delete(photo);
@@ -135,10 +135,10 @@ function FlankPhoto({workshop, photo, label, zoom, onZoom, regions}) {
   if (editing) return <RegionEditor photo={photo} label={label} initial={box} onCancel={()=>setEditing(false)} onSave={updateManual}/>;
   return <>
     <div className="cv-evidence-image">{zoom && box ? <Crop photo={photo} box={box} label={label}/> : <Original photo={photo} box={box} label={label}/>}</div>
-    <p className="cv-muted" role="status">{manual ? '직접 지정한 옆구리' : result?.region ? '자동으로 찾은 옆구리 후보' :
+    <p className="cv-muted" role="status">{manual ? '직접 지정한 옆구리' : result?.region ? '자동으로 찾은 옆구리 후보' : pending ? '원본에서 옆구리를 찾고 있습니다.' :
       error || result ? '자동 확인이 어렵습니다. 원본에서 보이는 옆구리를 지정해 주세요.' : '원본에서 옆구리를 찾고 있습니다.'}</p>
     {error && <p className="cv-muted">{error}</p>}
-    {(error || result?.provisional) && <button type="button" className="btn btn-secondary" disabled={pending} onClick={retry}>자동 확인 다시 시도</button>}
+    {(error || result?.provisional || retried) && <button type="button" className="btn btn-secondary" aria-disabled={!!pending} onClick={pending?undefined:retry}>자동 확인 다시 시도</button>}
     <button type="button" className="btn btn-secondary" onClick={()=>setEditing(true)}>옆구리 직접 지정</button>
     {manual && <button type="button" className="btn btn-secondary" onClick={()=>updateManual(null)}>직접 지정 해제</button>}
   </>;
@@ -224,12 +224,12 @@ function ResultPortrait({workshop, photos, preferred=[]}) {
   const available = photos.filter(hasOriginal);
   const [chosen,setChosen] = useState('');
   const photo = available.find(p=>p.id===chosen) || available.find(p=>preferred.includes(p.id)) || available[0];
-  const {result,error,retry,pending} = usePhoto(workshop,photo);
+  const {result,error,retry,retried,pending} = usePhoto(workshop,photo);
   if (!photo) return <p>이 평가에 저장된 원본 사진이 없습니다.</p>;
   return <div className="cv-portrait">
     {available.length>1 && <label>캐릭터에 쓸 사진<select className="input" value={photo.id} onChange={e=>setChosen(e.target.value)}>{available.map((p,i)=><option key={p.id} value={p.id}>사진 {i+1} · {p.angle||'미지정'}</option>)}</select></label>}
     <div><img src={photo.dataUrl} alt="캐릭터에 사용한 원본 사진"/>{result && <img src={result.avatar} alt="이 아이의 무늬를 옮긴 크레 캐릭터"/>}</div>
     <p role="status" className="cv-muted">{error || (pending?'사진 무늬로 캐릭터를 만들고 있습니다.':result?.provisional?'변환이 중단되어 미리보기를 표시합니다.':result?'캐릭터에는 사진 속 무늬를 옮겼습니다. 외형 평가는 평가 사진을 사용합니다.':'사진을 준비하고 있습니다.')}</p>
-    {(error || result?.provisional) && <button type="button" className="btn btn-secondary" disabled={pending} onClick={retry}>캐릭터 다시 만들기</button>}
+    {(error || result?.provisional || retried) && <button type="button" className="btn btn-secondary" aria-disabled={!!pending} onClick={pending?undefined:retry}>캐릭터 다시 만들기</button>}
   </div>;
 }

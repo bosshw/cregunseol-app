@@ -206,24 +206,25 @@ function portraitUrl(image) {
 // image at a time so a phone never runs two OpenCV heaps at once.
 export function createPhotoWorkshop(bridge) {
   const lifetime = new AbortController(), results = new WeakMap();
-  let resources, workerUrl, sectionQueue = Promise.resolve();
+  let resources, workerUrl, baseRaster, sectionQueue = Promise.resolve();
   async function loadResources() {
     const signal = lifetime.signal;
     const [program, base] = await Promise.all(['worker', 'base'].map(asset => photoAsset(bridge, asset, signal)));
-    const templateUrl = URL.createObjectURL(await base.blob());
-    try {
-      const template = raster(await loadImage(templateUrl,signal), 147);
-      const bytes = await program.arrayBuffer();
-      signal.throwIfAborted();
-      workerUrl = URL.createObjectURL(new Blob([bytes], {type:'text/javascript'}));
-      return template;
-    } finally { URL.revokeObjectURL(templateUrl); }
+    const [bytes,template] = await Promise.all([program.arrayBuffer(),base.blob()]);
+    signal.throwIfAborted();
+    workerUrl = URL.createObjectURL(new Blob([bytes], {type:'text/javascript'}));
+    return template;
   }
-  async function run(photo, signal, base) {
+  async function run(photo, signal, template) {
     signal.throwIfAborted();
     if (!bridge.isOwner()) throw Error('대표님 계정으로 로그인해 주세요.');
     const cached = results.get(photo);
     if (cached) return cached;
+    if (!baseRaster) {
+      const templateUrl=URL.createObjectURL(template);
+      try { baseRaster=raster(await loadImage(templateUrl,signal),147); }
+      finally { URL.revokeObjectURL(templateUrl); }
+    }
     const source = await loadImage(photo.dataUrl,signal);
     signal.throwIfAborted();
     const pixels = raster(source, 1400);
@@ -245,7 +246,7 @@ export function createPhotoWorkshop(bridge) {
         else if (data.error) finish(fallback, data.error);
         else finish(data);
       };
-      try { worker.postMessage({ photo:pixels, photoId:photo.id, base }, [pixels.data.buffer]); }
+      try { worker.postMessage({ photo:pixels, photoId:photo.id, base:baseRaster }, [pixels.data.buffer]); }
       catch (error) { finish(null, error.message); }
     });
     signal.throwIfAborted();
