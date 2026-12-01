@@ -22,6 +22,7 @@ test('manual crop works in either direction and compares only documented sides b
   assert.equal(regionFromCorners([.5,.5],[.501,.501]),null);
   assert.equal(regionFromCorners([NaN,0],[1,1]),null);
   assert.equal(commonSide([{angle:'좌측'},{angle:'우측'}],[{angle:'우측'}]),'우측');
+  assert.equal(commonSide([{angle:'우측'}],[{angle:'미지정'}]),'우측');
   assert.equal(canLabelSide('등'),false);
   assert.equal(canLabelSide('우측'),false);
   assert.equal(canLabelSide('미지정'),true);
@@ -53,6 +54,25 @@ test('private function authenticates every asset, including the access check, be
   assert.equal(await (await call('base','valid')).text(),'test template');
   assert.equal((await call('unknown','valid')).status,404);
   assert.equal((await call('worker','valid','https://unrelated.invalid')).status,403);
+  assert.equal((await call('access','valid','http://127.0.0.1:58113')).status,204);
+  assert.equal((await call('access','valid','http://localhost.example:4264')).status,403);
   authUp=false;
   assert.equal((await call('worker','valid')).status,503);
+});
+
+test('manual tools can recover from a renderer outage only for a server-verified owner',async t=>{
+  const source=await readFile(new URL('../src/crevalue/photo-workshop.js',import.meta.url),'utf8');
+  const built=await transform(source,{format:'esm',define:{CREVALUE_PHOTO_URL:'"https://example.invalid/functions/v1/workshop"',CREVALUE_PHOTO_KEY:'"public-fixture"',CREVALUE_PHOTO_OWNER:'"owner"'}});
+  const {verifyWorkshopOwner}=await import('data:text/javascript;base64,'+Buffer.from(built.code).toString('base64'));
+  const bridge={isOwner:()=>true,ensure:async()=>{},token:()=>'fixture'};
+  const signal=new AbortController().signal;
+  let status=503, userId='owner', authCalls=0;
+  t.mock.method(globalThis,'fetch',async url=>{
+    if (new URL(url).pathname==='/auth/v1/user') {authCalls++;return Response.json({id:userId});}
+    return new Response(null,{status});
+  });
+  await verifyWorkshopOwner(bridge,signal);
+  userId='other';await assert.rejects(verifyWorkshopOwner(bridge,signal),/대표님/);
+  status=403;userId='owner';await assert.rejects(verifyWorkshopOwner(bridge,signal),/대표님/);
+  assert.equal(authCalls,2);
 });

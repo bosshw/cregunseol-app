@@ -1,4 +1,4 @@
-import { SIDES, canLabelSide, commonSide, createPhotoWorkshop, photoAsset, regionFromCorners } from './photo-workshop.js';
+import { SIDES, canLabelSide, commonSide, createPhotoWorkshop, hasOriginal, readComparisonPhoto, regionFromCorners, releaseComparisonPhoto, verifyWorkshopOwner } from './photo-workshop.js';
 const {useState, useEffect, useRef} = React;
 const sideName = side => side === '좌측' ? '왼쪽 옆구리' : '오른쪽 옆구리';
 const initialBox = {x:.2, y:.25, width:.6, height:.5};
@@ -9,7 +9,7 @@ function Authorized({bridge, children}) {
     const controller = new AbortController();
     let workshop;
     setState({});
-    photoAsset(bridge, 'access', controller.signal).then(() => {
+    verifyWorkshopOwner(bridge, controller.signal).then(() => {
       if (controller.signal.aborted) return;
       workshop = createPhotoWorkshop(bridge);
       setState({workshop});
@@ -113,63 +113,78 @@ function RegionEditor({photo, label, initial, onSave, onCancel}) {
   </div>;
 }
 
-function FlankPhoto({workshop, photo, label, zoom}) {
+function FlankPhoto({workshop, photo, label, zoom, regions}) {
   const {result, error} = usePhoto(workshop, photo);
-  const [manual,setManual] = useState(null), [editing,setEditing] = useState(false);
+  const [manual,setManual] = useState(()=>regions.get(photo) || null), [editing,setEditing] = useState(false);
+  function updateManual(value) {
+    if (value) regions.set(photo,value); else regions.delete(photo);
+    setManual(value); setEditing(false);
+  }
   const box = manual || result?.region;
-  if (editing) return <RegionEditor photo={photo} label={label} initial={box} onCancel={()=>setEditing(false)} onSave={value=>{setManual(value);setEditing(false);}}/>;
+  if (editing) return <RegionEditor photo={photo} label={label} initial={box} onCancel={()=>setEditing(false)} onSave={updateManual}/>;
   return <>
     <div className="cv-evidence-image">{zoom && box ? <Crop photo={photo} box={box} label={label}/> : <Original photo={photo} box={box} label={label}/>}</div>
     <p className="cv-muted" role="status">{manual ? '직접 지정한 옆구리' : result?.region ? '자동으로 찾은 옆구리 후보' :
       error || result ? '자동 확인이 어렵습니다. 원본에서 보이는 옆구리를 지정해 주세요.' : '원본에서 옆구리를 찾고 있습니다.'}</p>
     {error && <p className="cv-muted">{error}</p>}
     <button type="button" className="btn btn-secondary" onClick={()=>setEditing(true)}>옆구리 직접 지정</button>
-    {manual && <button type="button" className="btn btn-secondary" onClick={()=>setManual(null)}>직접 지정 해제</button>}
+    {manual && <button type="button" className="btn btn-secondary" onClick={()=>updateManual(null)}>직접 지정 해제</button>}
   </>;
 }
 
 function PairColumn({workshop, photos, label, side, zoom, upload}) {
-  const eligible = photos.map((photo, index)=>({photo,index})).filter(({photo})=>photo?.dataUrl && (photo.angle===side || canLabelSide(photo.angle)));
-  const [chosen,setChosen] = useState(''), [confirmed,setConfirmed] = useState('');
-  const entry = eligible.find(v=>v.photo.id===chosen) || eligible.find(v=>v.photo.angle===side) || eligible[0];
+  const [chosen,setChosen] = useState({}), [confirmed,setConfirmed] = useState({});
+  const regions = useRef(new WeakMap());
+  const eligible = photos.map((photo, index)=>({photo,index})).filter(({photo})=>
+    hasOriginal(photo) &&
+    (photo.angle===side || (canLabelSide(photo.angle) && (!confirmed[photo.id] || confirmed[photo.id]===side))));
+  const entry = eligible.find(v=>v.photo.id===chosen[side]) || eligible.find(v=>v.photo.angle===side) || eligible[0];
   const photo = entry?.photo;
   return <section aria-label={label} className="cv-evidence-col"><h4>{label}</h4>{upload}
-    {eligible.length>1 && <label>원본 사진<select className="input" value={photo.id} onChange={e=>setChosen(e.target.value)}>{eligible.map(({photo:p,index})=><option key={p.id} value={p.id}>{index+1}번 · {p.angle||'미지정'}</option>)}</select></label>}
+    {eligible.length>1 && <label>원본 사진<select className="input" value={photo.id} onChange={e=>setChosen({...chosen,[side]:e.target.value})}>{eligible.map(({photo:p,index})=><option key={p.id} value={p.id}>{index+1}번 · {p.angle||'미지정'}</option>)}</select></label>}
     {photo ? <><p className="cv-muted">사진 {entry.index+1} · {photo.fired && photo.fired!=='미확인' ? photo.fired : '발색 미확인'}</p>
-      {photo.angle===side || confirmed===photo.id ? <FlankPhoto key={photo.id} {...{workshop,photo,label,zoom}}/> :
-        <><Original photo={photo} label={label}/><p>촬영한 쪽이 기록되지 않았습니다.</p><button type="button" className="btn btn-secondary" onClick={()=>setConfirmed(photo.id)}>{sideName(side)} 사진으로 확인</button></>}
+      {photo.angle===side || confirmed[photo.id]===side ? <FlankPhoto key={photo.id} regions={regions.current} {...{workshop,photo,label,zoom}}/> :
+        <><Original photo={photo} label={label}/><p>촬영한 쪽이 기록되지 않았습니다.</p><button type="button" className="btn btn-secondary" onClick={()=>setConfirmed({...confirmed,[photo.id]:side})}>{sideName(side)} 사진으로 확인</button></>}
+      {confirmed[photo.id] && <button type="button" className="btn btn-secondary" onClick={()=>{regions.current.delete(photo);setConfirmed({...confirmed,[photo.id]:null});}}>촬영 방향 다시 지정</button>}
     </> : <p className="cv-muted">{sideName(side)} 사진이 없습니다.</p>}
   </section>;
 }
 
-export function WallPair({workshop, left=[], right=[], resizePhoto}) {
+export function WallPair({workshop, left=[], right=[], quick=false}) {
   const [side,setSide] = useState(()=>commonSide(left,right)), [zoom,setZoom] = useState(true);
   const [uploads,setUploads] = useState([{},{}]), [errors,setErrors] = useState([{},{}]);
-  const versions = useRef(new Map());
+  const versions = useRef(new Map()), picked = useRef(new Map());
+  useEffect(()=>()=>{
+    versions.current.clear();
+    for (const photo of picked.current.values()) releaseComparisonPhoto(photo);
+    picked.current.clear();
+  },[]);
   async function load(file, index) {
     if (!file) return;
     const key = index+side, generation=(versions.current.get(key)||0)+1;
     versions.current.set(key,generation);
     const setSideError = message => setErrors(values=>values.map((item,i)=>i===index?{...item,[side]:message}:item));
-    setUploads(values=>values.map((item,i)=>i===index?Object.fromEntries(Object.entries(item).filter(([angle])=>angle!==side)):item));
     setSideError('사진을 준비하고 있습니다.');
     try {
-      const photo = await resizePhoto(file);
-      if (generation!==versions.current.get(key)) return;
-      setUploads(values=>values.map((item,i)=>i===index?{...item,[side]:{...photo,angle:side}}:item));
+      const photo = await readComparisonPhoto(file,side);
+      if (generation!==versions.current.get(key)) {releaseComparisonPhoto(photo);return;}
+      const previous = picked.current.get(key);
+      picked.current.set(key,photo);
+      setUploads(values=>values.map((item,i)=>i===index?{...item,[side]:photo}:item));
+      if (previous) releaseComparisonPhoto(previous);
       setSideError('');
-    } catch (error) { if(generation===versions.current.get(key)) setSideError(error.message); }
+    } catch (error) { if(generation===versions.current.get(key)) setSideError('사진을 불러오지 못했습니다. '+error.message); }
   }
   return <div className="cv-wall">
-    {resizePhoto && <p>두 아이의 같은 쪽 옆구리가 나온 사진을 한 장씩 선택해 주세요. 사진은 이 기기에서만 비교합니다.</p>}
+    {quick && <p>두 아이의 같은 쪽 옆구리가 나온 사진을 한 장씩 선택해 주세요. 사진은 이 기기에서만 비교합니다.</p>}
     <div className="cv-evidence-toolbar">
       <div role="group" aria-label="비교할 옆구리">{SIDES.map(s=><button type="button" key={s} aria-pressed={side===s} onClick={()=>setSide(s)}>{sideName(s)}</button>)}</div>
       <div role="group" aria-label="사진 보기 방식">{[[true,'옆구리 확대'],[false,'원본 보기']].map(([v,name])=><button type="button" key={name} aria-pressed={zoom===v} onClick={()=>setZoom(v)}>{name}</button>)}</div>
     </div>
     <div className="cv-evidence-pair">{[left,right].map((list,i)=>{
       const label=i===0?'아이 A':'아이 B';
-      const upload=resizePhoto && <><label className="cv-upload-label">{uploads[i][side]?'사진 교체':'사진 선택'}<input type="file" accept="image/jpeg,image/png,image/webp" aria-label={label+' '+sideName(side)+' 사진 선택'} onChange={event=>{const file=event.target.files[0];event.target.value='';void load(file,i);}}/></label>{errors[i][side]&&<p role="status">{errors[i][side]}</p>}</>;
-      return <PairColumn key={i+side} workshop={workshop} photos={resizePhoto ? Object.values(uploads[i]) : list} {...{label,side,zoom,upload}}/>;
+      const upload=quick && <><label className="cv-upload-label">{uploads[i][side]?'사진 교체':'사진 선택'}<input type="file" accept="image/jpeg,image/png,image/webp" aria-label={label+' '+sideName(side)+' 사진 선택'} onChange={event=>{const file=event.target.files[0];event.target.value='';void load(file,i);}}/></label>{errors[i][side]&&<p role="status">{errors[i][side]}</p>}</>;
+      return <PairColumn key={i} workshop={workshop} photos={quick ? Object.values(uploads[i]) : list} {...{label,side,zoom,upload}}/>;
     })}</div>
   </div>;
 }
@@ -190,7 +205,7 @@ export function SavedPortrait({bridge, job, workshop}) {
 }
 
 function ResultPortrait({workshop, photos, preferred=[]}) {
-  const available = photos.filter(p=>p?.dataUrl);
+  const available = photos.filter(hasOriginal);
   const [chosen,setChosen] = useState('');
   const photo = available.find(p=>p.id===chosen) || available.find(p=>preferred.includes(p.id)) || available[0];
   const {result,error} = usePhoto(workshop,photo);

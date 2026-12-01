@@ -1,7 +1,27 @@
 export const SIDES = ['좌측', '우측'];
 export const canLabelSide = angle => !angle || angle === '미지정' || angle === '전신';
-export const commonSide = (a, b) => SIDES.find(side =>
-  [a, b].every(photos => photos.some(photo => photo.angle === side))) || SIDES[0];
+const pickedOriginals = new WeakSet();
+export const hasOriginal = photo => pickedOriginals.has(photo) || /^data:image\/(jpeg|png|webp);base64,/i.test(photo?.dataUrl || '');
+function anySignal(signals) {
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any(signals);
+  const controller = new AbortController();
+  const stop = event => {
+    controller.abort(event.target.reason);
+    for (const signal of signals) signal.removeEventListener('abort',stop);
+  };
+  const aborted = signals.find(signal=>signal.aborted);
+  if (aborted) controller.abort(aborted.reason);
+  else for (const signal of signals) signal.addEventListener('abort',stop,{once:true});
+  return controller.signal;
+}
+export function commonSide(left, right) {
+  const sets = [left, right];
+  const known = (photos, side) => photos.some(p => p.angle === side);
+  return SIDES.find(side => sets.every(photos => known(photos, side))) ||
+    SIDES.find(side => sets.some(photos => known(photos, side)) &&
+      sets.every(photos => known(photos, side) || photos.some(p => canLabelSide(p.angle)))) ||
+    SIDES.find(side => sets.some(photos => known(photos, side))) || SIDES[0];
+}
 
 // Only the accepted body/dorsal split is a flank. The workshop can paint a
 // portrait from body texture alone, including parts not visible in the source.
@@ -32,22 +52,37 @@ export function regionFromCorners(first, second) {
   return width >= .02 && height >= .02 ? { x, y, width, height } : null;
 }
 
-export async function photoAsset(bridge, name, signal) {
+async function ownerRequest(bridge, url, signal) {
   if (!bridge.isOwner()) throw Error('대표님 계정으로 로그인해 주세요.');
   await bridge.ensure();
   const token = bridge.token();
   if (!token) throw Error('대표님 계정으로 다시 로그인해 주세요.');
-  const response = await fetch(CREVALUE_PHOTO_URL + '?asset=' + name, {
+  const response = await fetch(url, {
     headers: { apikey: CREVALUE_PHOTO_KEY, Authorization: 'Bearer ' + token },
     cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
+    signal: anySignal([signal, AbortSignal.timeout(45000)]),
   });
   if (!response.ok) {
-    if (response.status === 401 || response.status === 403) throw Error('대표님 계정으로 다시 로그인해 주세요.');
+    if (response.status === 401 || response.status === 403) throw Object.assign(Error('대표님 계정으로 다시 로그인해 주세요.'),{denied:true});
     throw Error('사진 공방에 연결할 수 없습니다. 잠시 뒤 다시 시도해 주세요.');
   }
   if (!bridge.isOwner() || !bridge.token()) throw Error('로그인 상태가 바뀌었습니다. 다시 열어 주세요.');
   return response;
+}
+
+export function photoAsset(bridge, name, signal) {
+  return ownerRequest(bridge, CREVALUE_PHOTO_URL+'?asset='+name, signal);
+}
+
+export async function verifyWorkshopOwner(bridge, signal) {
+  try { await photoAsset(bridge,'access',signal); }
+  catch (error) {
+    if (signal.aborted || error.denied || !bridge.isOwner() || !bridge.token()) throw error;
+    // An unavailable renderer must not prevent a verified owner from cropping
+    // their own local photo. Auth still verifies the bearer on the server.
+    const response = await ownerRequest(bridge, new URL('/auth/v1/user',CREVALUE_PHOTO_URL), signal);
+    if ((await response.json())?.id !== CREVALUE_PHOTO_OWNER) throw Error('대표님 계정으로 다시 로그인해 주세요.');
+  }
 }
 
 async function loadImage(url) {
@@ -57,6 +92,27 @@ async function loadImage(url) {
   if (!image.naturalWidth || !image.naturalHeight || image.naturalWidth * image.naturalHeight > 40000000)
     throw Error('사진은 4천만 화소 이하로 선택해 주세요.');
   return image;
+}
+
+export async function readComparisonPhoto(file, angle) {
+  if (file.size > 25*1024*1024) throw Error('사진 한 장은 25MB 이하로 선택해 주세요.');
+  const signature = new Uint8Array(await file.slice(0,12).arrayBuffer());
+  let type;
+  if (signature[0]===255 && signature[1]===216 && signature[2]===255) type='image/jpeg';
+  else if (signature[0]===137 && String.fromCharCode(...signature.slice(1,4))==='PNG') type='image/png';
+  else if (String.fromCharCode(...signature.slice(0,4))==='RIFF' && String.fromCharCode(...signature.slice(8,12))==='WEBP') type='image/webp';
+  else throw Error('JPG·PNG·WebP 사진을 선택해 주세요.');
+  const dataUrl = URL.createObjectURL(file.slice(0,file.size,type));
+  try {
+    await loadImage(dataUrl);
+    const photo = {id:crypto.randomUUID(), dataUrl, angle, fired:'미확인'};
+    pickedOriginals.add(photo);
+    return photo;
+  } catch (error) { URL.revokeObjectURL(dataUrl); throw error; }
+}
+
+export function releaseComparisonPhoto(photo) {
+  if (pickedOriginals.delete(photo)) URL.revokeObjectURL(photo.dataUrl);
 }
 
 function raster(image, limit) {
@@ -100,7 +156,7 @@ export function createPhotoWorkshop(bridge) {
     if (!bridge.isOwner()) throw Error('대표님 계정으로 로그인해 주세요.');
     const cached = results.get(photo);
     if (cached) return cached;
-    if (!/^data:image\/(jpeg|png|webp);base64,/i.test(photo.dataUrl || '')) throw Error('원본 사진을 읽지 못했습니다.');
+    if (!hasOriginal(photo)) throw Error('원본 사진을 읽지 못했습니다.');
     if (!resources) resources = loadResources().catch(error => { resources = undefined; throw error; });
     const [base, source] = await Promise.all([resources, loadImage(photo.dataUrl)]);
     signal.throwIfAborted();
@@ -133,7 +189,7 @@ export function createPhotoWorkshop(bridge) {
   }
   return {
     analyze(photo, signal) {
-      const active = AbortSignal.any([signal, lifetime.signal]);
+      const active = anySignal([signal, lifetime.signal]);
       const task = queue.then(() => run(photo, active));
       queue = task.catch(() => {});
       return task;

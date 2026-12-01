@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
+import {createHash} from 'node:crypto';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -39,7 +40,7 @@ try {
     window.owner=true; window.saves=[];
     window.bridge={isOwner:()=>window.owner, ensure:async()=>{},token:()=> 'fixture', animals:()=>[],
       list:async kind=>kind==='crevalue'?jobs.map(({photos,...summary})=>summary):[],
-      get:async(kind,id)=>jobs.find(j=>j.id===id)||null, save:async(...args)=>window.saves.push(args),
+      get:async(kind,id)=>jobs.find(j=>j.id===id)||null, save:async(kind,data)=>{window.saves.push([kind,data]);if(kind==='crevalue')jobs.push(data);},
       saveMany:async()=>{}, photos:()=>[]};
   },{jobs});
   await page.route('**/*',async route=>{
@@ -65,6 +66,11 @@ try {
   const automatic=await quick.getByRole('img',{name:/원본 옆구리 확대/}).count();
   await quick.getByRole('button',{name:'원본 보기',exact:true}).click();
   assert.equal(await quick.getByRole('img',{name:/원본 사진/}).count(),2);
+  const uploaded=await cols.first().getByRole('img',{name:/원본 사진/}).evaluate(async img=>{
+    const bytes=await (await fetch(img.src)).arrayBuffer();
+    return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(v=>v.toString(16).padStart(2,'0')).join('');
+  });
+  assert.equal(uploaded,createHash('sha256').update(await readFile(photos[0])).digest('hex'));
   await cols.first().getByText('옆구리 직접 지정',{exact:true}).click();
   const slider=cols.first().getByRole('slider',{name:'아이 A 왼쪽 경계'});
   await slider.focus(); await slider.press('ArrowRight');
@@ -77,11 +83,20 @@ try {
   await page.setViewportSize({width:1280,height:900});await quick.screenshot({path:path.join(qa,'desktop.png')});
   await quick.getByRole('button',{name:'오른쪽 옆구리',exact:true}).click();
   assert.equal(await quick.getByText('오른쪽 옆구리 사진이 없습니다.',{exact:true}).count(),2);
+  await quick.getByRole('button',{name:'왼쪽 옆구리',exact:true}).click();
+  await cols.first().getByText('직접 지정한 옆구리',{exact:true}).waitFor();
+  await quick.getByLabel('아이 A 왼쪽 옆구리 사진 선택').setInputFiles({name:'invalid.png',mimeType:'image/png',buffer:Buffer.from('invalid')});
+  await cols.first().getByText(/사진을 불러오지 못했습니다/).waitFor();
+  await cols.first().getByText('직접 지정한 옆구리',{exact:true}).waitFor();
   await quick.locator('summary').first().click();
   const saved=page.locator('details').filter({has:page.getByText('월 패턴 · 저장한 원본 비교',{exact:true})}).first();
   await saved.locator('summary').first().click();
   await saved.getByRole('button',{name:'왼쪽 옆구리 사진으로 확인'}).click();
   await saved.locator('.cv-evidence-col').last().getByRole('status').filter({hasText:/자동으로 찾은|자동 확인이 어렵/}).waitFor({timeout:95000});
+  await saved.getByRole('button',{name:'오른쪽 옆구리',exact:true}).click();
+  assert.equal(await saved.getByRole('button',{name:'오른쪽 옆구리 사진으로 확인'}).count(),0);
+  await saved.getByRole('button',{name:'왼쪽 옆구리',exact:true}).click();
+  await saved.getByRole('button',{name:'촬영 방향 다시 지정'}).waitFor();
   assert.equal(await page.locator('.cv-score').count(),0);
   assert.equal(await page.evaluate(()=>window.saves.length),0);
   await page.getByRole('button',{name:'평가 기록',exact:true}).click();
@@ -96,8 +111,18 @@ try {
   await page.getByText('사진 두 장으로 바로 비교',{exact:true}).click();
   await page.getByRole('alert').filter({hasText:'대표님 계정으로 다시 로그인'}).waitFor();
   assert.equal(await quick.locator('input[type=file]').count(),0);
+  allowed=true;
+  await page.getByRole('button',{name:'사진 평가',exact:true}).click();
+  await page.getByLabel('사진 추가 · 최대 6장').setInputFiles(photos[0]);
+  await page.getByAltText('분석 사진 1').waitFor();
+  await page.getByText('AI 없이 수동 평가하기',{exact:true}).click();
+  const manual=page.locator('details').filter({has:page.getByText('AI 없이 수동 평가하기',{exact:true})}).first();
+  const trait=manual.locator('.cv-row').first();
+  await trait.locator('select').selectOption('2');await trait.locator('input').fill('원본 무늬 확인');
+  await manual.getByRole('button',{name:'수동 평가 저장'}).click();
+  await page.locator('.cv-trait .cv-muted').filter({hasText:/근거 사진:\s*#1$/}).first().waitFor();
   assert.ok(requests.every(([method,,body])=>['GET','OPTIONS'].includes(method)&&!body));
   assert.deepEqual(errors,[]);
-  const result={automaticOutOfTwo:automatic,manualCrop:true,oppositeSideEmpty:true,legacySideConfirmation:true,blindScoresHidden:true,avatar,nonOwnerBlocked:true,photoUploadRequests:0};
+  const result={automaticOutOfTwo:automatic,manualCrop:true,originalBytesPreserved:true,manualAndDirectionSurviveSwitch:true,failedReplacementPreservesPhoto:true,oppositeSideEmpty:true,legacySideConfirmation:true,blindScoresHidden:true,sourcePhotoNumberAfterReload:true,avatar,nonOwnerBlocked:true,photoUploadRequests:0};
   await writeFile(path.join(qa,'result.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

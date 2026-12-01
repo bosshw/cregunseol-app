@@ -118,6 +118,7 @@ await build({
   define: {
     CREVALUE_PHOTO_URL: JSON.stringify(photoConfig.url + '/functions/v1/crevalue-photo-workshop'),
     CREVALUE_PHOTO_KEY: JSON.stringify(photoConfig.key),
+    CREVALUE_PHOTO_OWNER: JSON.stringify(photoConfig.owner),
   },
   jsxFactory: 'React.createElement', jsxFragment: 'React.Fragment', target: ['es2020'],
 });

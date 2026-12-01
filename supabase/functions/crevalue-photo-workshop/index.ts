@@ -1,11 +1,17 @@
 import { ownerId, workerGzip, templatePng } from './assets.ts';
 
-const origins = new Set(['https://bosshw.github.io', 'http://127.0.0.1:4264', 'http://localhost:4264']);
+function allowsOrigin(origin: string) {
+  if (origin === 'https://bosshw.github.io') return true;
+  try {
+    const url = new URL(origin);
+    return url.origin === origin && url.protocol === 'http:' && ['127.0.0.1','localhost'].includes(url.hostname);
+  } catch { return false; }
+}
 
 Deno.serve(async (req: Request) => {
   const origin = req.headers.get('Origin');
   const headers = new Headers({ 'Cache-Control': 'private, no-store', 'Vary': 'Origin', 'X-Content-Type-Options': 'nosniff' });
-  if (origin && !origins.has(origin)) return new Response(null, { status: 403, headers });
+  if (origin && !allowsOrigin(origin)) return new Response(null, { status: 403, headers });
   if (origin) headers.set('Access-Control-Allow-Origin', origin);
   headers.set('Access-Control-Allow-Methods', 'GET, OPTIONS');
   headers.set('Access-Control-Allow-Headers', 'authorization, apikey, content-type');
@@ -16,7 +22,7 @@ Deno.serve(async (req: Request) => {
   let user;
   try {
     const verified = await fetch(Deno.env.get('SUPABASE_URL') + '/auth/v1/user', {
-      headers: { authorization, apikey: Deno.env.get('SUPABASE_ANON_KEY')! },
+      headers: { authorization, apikey: Deno.env.get('SUPABASE_ANON_KEY') || req.headers.get('apikey') || '' },
       signal: AbortSignal.timeout(8000),
     });
     if (!verified.ok) return new Response(null, { status: verified.status === 401 || verified.status === 403 ? 401 : 503, headers });
@@ -24,7 +30,7 @@ Deno.serve(async (req: Request) => {
   } catch {
     return new Response(null, { status: 503, headers });
   }
-  if (user.id !== ownerId) return new Response(null, { status: 403, headers });
+  if (user?.id !== ownerId) return new Response(null, { status: 403, headers });
   const asset = new URL(req.url).searchParams.get('asset');
   if (asset === 'access') return new Response(null, { status: 204, headers });
   if (asset !== 'worker' && asset !== 'base') return new Response(null, { status: 404, headers });
