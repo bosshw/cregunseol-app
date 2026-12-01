@@ -111,3 +111,22 @@ test('concurrent workshop assets wait for the same owner session renewal',async 
   await assert.rejects(abandoned,{name:'AbortError'});
   finish();await both;assert.equal(checks,1);assert.equal(requests,2);
 });
+
+test('normal sync and workshop calls share renewal and a late response cannot restore a signed-out user',async()=>{
+  const source=await readFile(new URL('../src/app.jsx',import.meta.url),'utf8');
+  const sync=source.slice(source.indexOf('const SYNC = {'));
+  const methods=sync.slice(sync.indexOf('  async refresh() {'),sync.indexOf('  /* ── 로컬'));
+  const api=new Function('return ({'+methods+'})')();
+  let session={access_token:'first',refresh_token:'refresh-a',expires_at:0}, finish, network=0;
+  Object.assign(api,{ses:()=>session,saveSes:value=>{session=value;},saveSt:()=>{},api:()=>{network++;return new Promise(resolve=>{finish=resolve;});}});
+  const first=api.ensureSession(),second=api.ensureSession();
+  assert.equal(network,1);
+  finish(Response.json({access_token:'second',refresh_token:'refresh-b',expires_in:3600}));
+  await Promise.all([first,second]);assert.equal(session.access_token,'second');
+  session.expires_at=0;
+  const outgoing=api.ensureSession();api.signOut();finish(Response.json({access_token:'obsolete'}));
+  await assert.rejects(outgoing);assert.equal(session,null);
+  session={access_token:'other',refresh_token:'refresh-c',expires_at:0};
+  const stopped=api.ensureSession();finish(new Response(null,{status:503}));
+  await assert.rejects(stopped);assert.equal(session.access_token,'other');
+});

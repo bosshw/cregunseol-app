@@ -98,10 +98,10 @@ function RegionEditor({photo, label, initial, onSave, onCancel}) {
     moveEdge(change,Math.max(min,Math.min(max,next)));
   }
   const edges = [
-    ['왼쪽', left, 0, right-.02, v=>({...draft,x:v,width:right-v})],
-    ['위', top, 0, bottom-.02, v=>({...draft,y:v,height:bottom-v})],
-    ['오른쪽', right, left+.02, 1, v=>({...draft,width:v-left})],
-    ['아래', bottom, top+.02, 1, v=>({...draft,height:v-top})],
+    ['왼쪽', left, 0, Math.max(0,right-.02), v=>({...draft,x:v,width:right-v})],
+    ['위', top, 0, Math.max(0,bottom-.02), v=>({...draft,y:v,height:bottom-v})],
+    ['오른쪽', right, Math.min(1,left+.02), 1, v=>({...draft,width:v-left})],
+    ['아래', bottom, Math.min(1,top+.02), 1, v=>({...draft,height:v-top})],
   ];
   return <div className="cv-region-edit">
     <p>보이는 옆구리의 두 모서리를 찍거나 아래 슬라이더로 테두리를 맞춰 주세요.</p>
@@ -123,14 +123,15 @@ function FlankPhoto({workshop, photo, label, zoom, onZoom, regions}) {
     setManual(value); setEditing(false);
   }
   const box = manual || result?.region;
+  const needsManual=!!(retried && result && !result.region && !pending && !retry);
   if (editing) return <RegionEditor photo={photo} label={label} initial={box} onCancel={()=>setEditing(false)} onSave={updateManual}/>;
   return <>
     <div className="cv-evidence-image">{zoom && box ? <Crop photo={photo} box={box} label={label}/> : <Original photo={photo} box={box} label={label}/>}</div>
     <p className="cv-muted" role="status">{manual ? '직접 지정한 옆구리' : result?.region ? '자동으로 찾은 옆구리 후보' : pending ? '원본에서 옆구리를 찾고 있습니다.' :
       error || result ? '자동 확인이 어렵습니다. 원본에서 보이는 옆구리를 지정해 주세요.' : '원본에서 옆구리를 찾고 있습니다.'}</p>
     {error && <p className="cv-muted">{error}</p>}
-    {(error || result?.provisional || (retried && (pending || result))) && <button type="button" className="btn btn-secondary" aria-disabled={!retry} onClick={retry}>{retried && result && !pending && !retry ? (result.region?'자동 확인 완료':'자동으로 찾지 못했습니다') : '자동 확인 다시 시도'}</button>}
-    <button type="button" className="btn btn-secondary" onClick={()=>setEditing(true)}>옆구리 직접 지정</button>
+    {(error || result?.provisional || (retried && (pending || result))) && <button type="button" className="btn btn-secondary" aria-disabled={!retry && !needsManual} onClick={needsManual?()=>setEditing(true):retry}>{needsManual?'옆구리 직접 지정':retried && result?.region && !pending && !retry?'자동 확인 완료':'자동 확인 다시 시도'}</button>}
+    {!needsManual && <button type="button" className="btn btn-secondary" onClick={()=>setEditing(true)}>옆구리 직접 지정</button>}
     {manual && <button type="button" className="btn btn-secondary" onClick={()=>updateManual(null)}>직접 지정 해제</button>}
   </>;
 }

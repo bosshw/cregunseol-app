@@ -1107,26 +1107,51 @@ const SYNC = {
     return m;
   },
 
-  async refresh(signal) {
+  async refresh() {
     const s = this.ses();
     if (!s || !s.refresh_token) throw new Error('로그인이 필요해요');
-    const res = await this.api('/auth/v1/token?grant_type=refresh_token', {
-      method: 'POST',
-      body: JSON.stringify({ refresh_token: s.refresh_token }),
-      signal,
-    }, false);
-    if (!res.ok) { this.saveSes(null); throw new Error('로그인이 만료됐어요. 다시 로그인해 주세요'); }
-    const d = await res.json();
-    this.saveSes({ ...s, access_token: d.access_token, refresh_token: d.refresh_token || s.refresh_token, expires_at: Date.now() + (d.expires_in || 3600) * 1000 });
+    if (this.renewal?.token===s.refresh_token) return this.renewal.promise;
+    const controller=new AbortController();
+    const renewal={token:s.refresh_token,controller};
+    this.renewal=renewal;
+    const timer=setTimeout(()=>controller.abort(),25000);
+    const sameSession=()=>{
+      const live=this.ses();
+      return this.renewal===renewal && live?.refresh_token===s.refresh_token && live.access_token===s.access_token;
+    };
+    renewal.promise=(async()=>{
+      try {
+        const res=await this.api('/auth/v1/token?grant_type=refresh_token',{
+          method:'POST',body:JSON.stringify({refresh_token:s.refresh_token}),signal:controller.signal,
+        },false);
+        if (controller.signal.aborted || !sameSession()) throw new Error('로그인 상태가 바뀌었습니다.');
+        if (!res.ok) {
+          if ([400,401,403].includes(res.status)) {
+            this.saveSes(null);
+            throw new Error('로그인이 만료됐어요. 다시 로그인해 주세요');
+          }
+          throw new Error('로그인을 갱신하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+        }
+        const d=await res.json();
+        if (controller.signal.aborted || !sameSession()) throw new Error('로그인 상태가 바뀌었습니다.');
+        this.saveSes({...s,access_token:d.access_token,refresh_token:d.refresh_token||s.refresh_token,expires_at:Date.now()+(d.expires_in||3600)*1000});
+      } finally {
+        clearTimeout(timer);
+        if (this.renewal===renewal) this.renewal=null;
+      }
+    })();
+    return renewal.promise;
   },
 
-  async ensureSession(signal) {
+  async ensureSession() {
     const s = this.ses();
     if (!s) throw new Error('로그인이 필요해요');
-    if (!s.expires_at || s.expires_at - Date.now() < 60000) await this.refresh(signal);
+    if (!s.expires_at || s.expires_at - Date.now() < 60000) await this.refresh();
   },
 
   signOut() {
+    this.renewal?.controller.abort();
+    this.renewal=null;
     this.saveSes(null);
     this.saveSt({ cursor: null, lastSyncAt: null, lastError: null });
   },
@@ -5864,9 +5889,9 @@ const loadExtras = () => loadScriptOnce('./extras.min.js', 'CREG_EXTRAS');
 const canUseCrevalue = () => !DEMO.on() && SYNC.userId() === OWNER_UID;
 const CREVALUE_BRIDGE = {
   isOwner: canUseCrevalue,
-  async ensure(signal) {
+  async ensure() {
     if (!canUseCrevalue()) throw new Error('대표님 전용 기능입니다.');
-    await SYNC.ensureSession(signal);
+    await SYNC.ensureSession();
   },
   token: () => SYNC.ses()?.access_token || '',
   animals: () => DB.getIndividuals().map(g => {
