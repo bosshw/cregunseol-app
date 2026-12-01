@@ -503,7 +503,7 @@ function Onboard({ onClose, navigate, refreshIndividuals }) {
    · 아이폰: 웹이 대신 설치할 방법이 없어(애플 정책) 튜토리얼처럼 단계별로 짚어 드립니다.
      Safari 버전마다 공유 버튼 자리가 달라 버전별 안내(18↓ 아래 공유, 26 ⋯→공유, 27↑ 주소창 길게 누르기)
    · 인스타·카톡 안: 설치가 안 되니 먼저 크롬·사파리로 내보냅니다
-   · "그냥 웹으로 둘러볼게요" → 이번 방문 동안은 안 뜸(sessionStorage). 튜토리얼이 이어집니다
+   · (v1.9.74부터 "나중에 할게요" — 오늘 하루 안 뜸)
    ★ 이미 이 브라우저에 기록이 있는 분께는 띄우지 않습니다 — 아이폰은 홈 화면 앱과 사파리의 저장 칸이 달라서,
      로그인 안 한 채 설치하면 기록이 없는 것처럼 보여 놀랄 수 있습니다.
    ══════════════════════════════════════════ */
@@ -521,32 +521,82 @@ const IOS_STEPS = () => {
   return [{ t: '화면 아래 공유 버튼을 눌러요', d: '네모에 화살표(□↑) 모양이에요.', arrow: 'bottom' }, add, done];
 };
 
+/* v1.9.74 써 보고 나서 받기 — 대표님 "그래 1번 업뎃하자" (12-01 실측: 폰 브라우저 첫 방문 66명 중 설치 관문 통과 13명)
+   · 처음 들어오면 관문 없이 바로 '처음 시작'(내 아이 1마리 등록)부터. 앱 받기는 첫 기록이 생긴 뒤에 권합니다
+   · 인스타·카톡 안이면 첫 방문 때 바깥 브라우저로 내보내는 건 그대로 (안드로이드·카톡만, 자동)
+   · 아이폰·앱 안 브라우저는 사파리/홈 화면 앱의 저장 칸이 달라 기록이 그대로 안 넘어갑니다
+     → 로그인 안 했으면 '먼저 로그인하고 받기'를 같이 띄웁니다 (안드로이드 크롬은 설치하면 기록이 그대로)
+   · '나중에 할게요' → 오늘은 안 뜸(cg_gate_later). 다음 날 다시 한 번
+   · 숫자: onb_gate(봤음) · onb_gateget(앱 받기 누름) · onb_gatelater(나중에) */
+const gateHasReal = () => {
+  try { const real = JSON.parse(localStorage.getItem('cg_individuals') || '[]'); return Array.isArray(real) && real.length > 0; } catch (e) { return false; }
+};
+const gateCount = () => { try { const r = JSON.parse(localStorage.getItem('cg_individuals') || '[]'); return Array.isArray(r) ? r.length : 0; } catch (e) { return 0; } };
+const gateOnbNow = () => { try { return /^\d+$/.test(localStorage.getItem('cg_onb') || ''); } catch (e) { return false; } };
+const gateToday = () => { try { const d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); } catch (e) { return ''; } };
+const gateLaterToday = () => { try { return localStorage.getItem('cg_gate_later') === gateToday() || !!sessionStorage.getItem('cg_gate_off'); } catch (e) { return false; } };
+const gateNeedsLogin = (os) => { try { return (os === 'ios' || !!INAPP) && !(SYNC && SYNC.loggedIn()); } catch (e) { return os === 'ios' || !!INAPP; } };
+
 function InstallGate() {
   const os = TRACK.device();
-  const [hide, setHide] = useState(() => {
-    try {
-      if (sessionStorage.getItem('cg_gate_off')) return true;
-      const real = JSON.parse(localStorage.getItem('cg_individuals') || '[]');   // 진짜 칸 (예시 칸 말고)
-      return Array.isArray(real) && real.length > 0;
-    } catch (e) { return false; }
-  });
-  const [phase, setPhase] = useState('main');   // main | guide | installing | done
+  const [hide, setHide] = useState(gateLaterToday);
+  const [phase, setPhase] = useState('main');   // main | login | guide | installing | done
   const [copied, setCopied] = useState(false);
+  const [form, setForm] = useState({ email: '', password: '' });
+  const [mode, setMode] = useState('signup');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const [shown, setShown] = useState(false);
   const [, bump] = useState(0);
+  const ready = gateHasReal() && !gateOnbNow() && !(DEMO && DEMO.on && DEMO.on());
   useEffect(() => {
-    if (!hide && !TRACK.standalone() && os !== 'pc') autoOutside();   // v1.9.70
+    if (!gateHasReal() && !TRACK.standalone() && os !== 'pc') autoOutside();   // v1.9.70 인스타·카톡 첫 방문은 바로 바깥 브라우저로
     const f = () => bump(v => v + 1);
     const ok = () => setPhase('done');
     window.addEventListener('cg-install', f);
     window.addEventListener('appinstalled', ok);
-    return () => { window.removeEventListener('cg-install', f); window.removeEventListener('appinstalled', ok); };
+    window.addEventListener('cg-onb', f);
+    return () => { window.removeEventListener('cg-install', f); window.removeEventListener('appinstalled', ok); window.removeEventListener('cg-onb', f); };
   }, []);
-  if (hide || TRACK.standalone() || os === 'pc') return null;
-  const web = () => { try { sessionStorage.setItem('cg_gate_off', '1'); } catch (e) {} setHide(true); };
+  // 첫 기록이 막 생긴 참이면 축하 화면을 잠깐 보고 나서 (1.2초 뒤)
+  useEffect(() => {
+    if (!ready || shown) return;
+    const t = setTimeout(() => { setShown(true); try { TRACK.step('onb_gate'); } catch (e) {} }, 1200);
+    return () => clearTimeout(t);
+  }, [ready, shown]);
+  if (hide || !ready || !shown || TRACK.standalone() || os === 'pc') return null;
+  const needLogin = gateNeedsLogin(os);
+  const later = () => {
+    try { localStorage.setItem('cg_gate_later', gateToday()); sessionStorage.setItem('cg_gate_off', '1'); } catch (e) {}
+    try { TRACK.step('onb_gatelater'); } catch (e) {}
+    setHide(true);
+  };
+  const doAuth = async () => {
+    const email = form.email.trim();
+    if (!email) return setNote('⚠️ 이메일을 넣어주세요');
+    if (!form.password) return setNote('⚠️ 비밀번호를 넣어주세요');
+    if (mode === 'signup' && form.password.length < 6) return setNote('⚠️ 비밀번호는 6자 이상이어야 해요');
+    setBusy(true); setNote('');
+    try {
+      if (mode === 'signup') {
+        const r = await SYNC.signUp(email, form.password);
+        if (!r.signedIn) { setNote('📧 인증 메일을 보냈어요. 메일의 링크를 누른 뒤 다시 열어 로그인하면 돼요.'); setBusy(false); return; }
+        try { TRACK.step('signup'); } catch (e) {}
+      } else {
+        await SYNC.signIn(email, form.password);
+      }
+      try { await SYNC.firstSync(); } catch (e) {}
+      setForm({ email: '', password: '' });
+      setPhase('main');
+    } catch (e) { setNote('⚠️ ' + ((e && e.message) || '실패')); }
+    setBusy(false);
+  };
   const url = location.origin + location.pathname;
   const copy = () => { try { navigator.clipboard.writeText(url).then(() => setCopied(true), () => {}); } catch (e) {} };
   const browser = os === 'ios' ? '사파리' : '크롬';
   const get = () => {
+    try { TRACK.step('onb_gateget'); } catch (e) {}
+    if (needLogin && !SYNC.loggedIn()) { setPhase('login'); return; }
     if (INAPP) { openOutside(); return; }
     const ev = window.CG_INSTALL_EVT;
     if (os === 'android' && ev) {
@@ -563,14 +613,29 @@ function InstallGate() {
     { t: "'앱 설치' 또는 '홈 화면에 추가'", d: "둘 중 보이는 걸 누르면 돼요.", mock: '앱 설치', ic: '⊕' },
     { t: "'설치'를 누르면 끝!", d: "앱 목록·홈 화면에 생긴 브리딩비서로 열어 주세요.", mock: '설치', ic: '✓' },
   ];
+  const logo = <img src="./assets/brand/gecko-transparent.webp" alt="" width="64" height="64" />;
   return (
     <div className="gate" data-testid="install-gate" data-phase={phase}>
-      {phase === 'guide' ? (
+      {phase === 'login' ? (
+        <div className="gate-card guide" data-testid="gate-login">
+          {logo}
+          <b className="gate-t">{mode === 'signup' ? '기록을 앱으로 옮기려면' : '로그인'}</b>
+          <p className="gate-sub sm">{os === 'ios' ? <>아이폰은 사파리와 홈 화면 앱의<br />저장 칸이 따로라서, </> : <>{INAPP} 안의 기록은 크롬으로<br />그대로 안 넘어가서, </>}
+            이메일로 가입해 두면<br /><b>앱에서도 지금 기록이 그대로</b> 보여요.</p>
+          <input className="input" type="email" autoComplete="username" placeholder="이메일" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} data-testid="gate-email" />
+          <input className="input" type="password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} placeholder={mode === 'signup' ? '비밀번호 (6자 이상)' : '비밀번호'}
+            value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} data-testid="gate-pw" />
+          {note && <div className="pn-note">{note}</div>}
+          <button className="gate-big" disabled={busy} onClick={doAuth} data-testid="gate-auth">{busy ? '진행 중…' : mode === 'signup' ? '가입하고 앱 받기' : '로그인하고 앱 받기'}</button>
+          <button className="gate-link" onClick={() => { setMode(mode === 'signup' ? 'signin' : 'signup'); setNote(''); }}>{mode === 'signup' ? '이미 계정이 있어요 · 로그인' : '← 처음이에요 · 가입하기'}</button>
+          <div className="gate-row"><button className="ghost" onClick={() => setPhase('main')}>← 처음으로</button></div>
+        </div>
+      ) : phase === 'guide' ? (
         <>
           {/* v1.9.70 단계를 한 화면에 다 — [다음]을 누르며 넘기지 않아도 보면서 바로 따라 하게 */}
           {steps[0].arrow && <div className={'gate-arrow ' + steps[0].arrow} aria-hidden="true">{steps[0].arrow.indexOf('top') === 0 ? '▲' : '▼'}</div>}
           <div className="gate-card guide" data-testid="gate-guide">
-            <img src="./assets/brand/gecko-transparent.webp" alt="" width="64" height="64" />
+            {logo}
             <b className="gate-t">{os === 'ios' ? '홈 화면에 추가하면 앱이 돼요' : '이렇게 설치해요'}</b>
             <ol className="gate-list">
               {steps.map((x, i) => (
@@ -579,28 +644,30 @@ function InstallGate() {
               ))}
             </ol>
             <div className="gate-row"><button className="ghost" onClick={() => setPhase('main')} data-testid="gate-again">← 처음으로</button></div>
-            <button className="gate-web" onClick={web} data-testid="gate-web">그냥 웹으로 둘러볼게요</button>
+            <button className="gate-web" onClick={later} data-testid="gate-web">나중에 할게요</button>
           </div>
         </>
       ) : (
         <div className="gate-card">
           <img src="./assets/brand/gecko-transparent.webp" alt="크한이" width="170" height="170" className="gate-mascot" />
-          <div className="gate-brand">브리딩비서</div>
-          <p className="gate-sub">크레스티드 게코 기록,<br />이제 앱으로 편하게</p>
+          <div className="gate-brand">{gateCount() <= 2 ? '첫 기록 완료! 🎉' : '기록이 쌓이고 있어요 📒'}</div>
+          <p className="gate-sub">이제 앱으로 받아 두면<br />홈 화면에서 바로 열려요</p>
           {phase === 'installing' || phase === 'done' ? (
-            <div className="gate-okmsg" data-testid="gate-installed">설치됐어요! 🎉<br />홈 화면(앱 목록)의 <b>브리딩비서</b> 아이콘으로 열어 주세요.</div>
+            <div className="gate-okmsg" data-testid="gate-installed">설치됐어요! 🎉<br />홈 화면(앱 목록)의 <b>브리딩비서</b> 아이콘으로 열어 주세요.{os === 'android' && !INAPP ? <><br />지금까지 적은 기록도 그대로 있어요.</> : null}</div>
           ) : (
             <>
               <button className="gate-big" onClick={get} data-testid="gate-get">📲 브리딩비서 앱 받기</button>
-              {INAPP ? (
+              {needLogin ? (
+                <p className="gate-note">{os === 'ios' ? '아이폰은 사파리 기록이 앱으로 바로 안 넘어가요.' : INAPP + ' 안 기록은 크롬으로 바로 안 넘어가요.'}<br /><b>가입(무료)하고 받으면 기록이 그대로</b> 옮겨져요</p>
+              ) : INAPP ? (
                 <p className="gate-note">{INAPP} 안에서는 설치가 안 돼요.<br />{browser}에서 열리면 바로 받을 수 있어요.<br />
                   <button className="gate-link" onClick={copy}>{copied ? '주소 복사됐어요 ✓' : '주소 복사하기'}</button></p>
               ) : (
-                <p className="gate-note">{CAME_OUT ? <><b>{os === 'ios' ? '사파리로' : '크롬으로'} 넘어왔어요!</b><br /></> : null}무료 · 가입 없이 바로 시작<br />{os === 'ios' ? '아이폰은 3단계로 홈 화면에 추가해요' : '버튼 한 번이면 설치돼요'}</p>
+                <p className="gate-note">{CAME_OUT ? <><b>{os === 'ios' ? '사파리로' : '크롬으로'} 넘어왔어요!</b><br /></> : null}지금까지 적은 기록은 그대로예요<br />{os === 'ios' ? '아이폰은 3단계로 홈 화면에 추가해요' : '버튼 한 번이면 설치돼요'}</p>
               )}
             </>
           )}
-          <button className="gate-web" onClick={web} data-testid="gate-web">그냥 웹으로 둘러볼게요</button>
+          <button className="gate-web" onClick={later} data-testid="gate-web">나중에 할게요</button>
         </div>
       )}
     </div>

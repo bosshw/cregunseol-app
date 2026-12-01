@@ -13,7 +13,7 @@ test("인스타·카톡 안 — 자동으로 바깥 브라우저로, 이번 방�
   assert.match(w, /function autoOutside\(\)/);
   assert.match(w, /if \(!\(TRACK\.device\(\) === 'android' \|\| INAPP === '카카오톡'\)\) return false;/, "아이폰 인스타는 버튼 그대로");
   assert.match(w, /sessionStorage\.setItem\(AUTO_OUT_KEY, '1'\)/, "되돌아와도 또 넘기지 않음");
-  assert.match(w, /if \(!hide && !TRACK\.standalone\(\) && os !== 'pc'\) autoOutside\(\);/, "기록이 있는 브라우저(hide)에선 안 넘김");
+  assert.match(w, /if \(!gateHasReal\(\) && !TRACK\.standalone\(\) && os !== 'pc'\) autoOutside\(\);/, "기록이 있는 브라우저에선 안 넘김");
   assert.match(w, /S\.browser_fallback_url=/, "크롬 없는 폰은 기본 브라우저로");
   assert.match(w, /location\.pathname \+ '\?inst=1'/);
 });
