@@ -759,8 +759,8 @@ const TRACK = {
    그래서 이 값으로 새것/헌것을 따지면 안 됩니다 — hasUpdate() 도 크기가 아니라
    "다르면 새것"으로만 봅니다. 반대로 서비스워커 캐시 이름(creg-vNN)은 계속 올라가기만
    합니다. 옛 캐시를 다시 쓰면 폰에 남은 헌 파일을 새것으로 착각하기 때문입니다. */
-const APP_VERSION = '1.9.74';
-const APP_PATCHED = '2026-12-01';   // 최근 업데이트 날짜 — 배포할 때 APP_VERSION 과 함께 고칩니다
+const APP_VERSION = '1.9.75';
+const APP_PATCHED = '2026-12-02';   // 최근 업데이트 날짜 — 배포할 때 APP_VERSION 과 함께 고칩니다
 const SCHEMA_VERSION = 1;          // 데이터 모양 버전. 모양을 바꾸는 패치에서만 올립니다
 const VERSION_URL = './version.json';
 const VERSION_CHECK_MS = 30 * 60 * 1000;
@@ -1541,6 +1541,18 @@ const withSupp = (data, keys) => {
   const k = suppNorm(keys);
   return k.length ? { ...out, supplements: k } : out;
 };
+
+/* v1.9.75 "영양제 언제 줬더라?" — 대표님 2026-12-02 (눈꽃알 영상)
+   밥 주기 카드에 첨가제마다 마지막으로 먹은 날. 준 적 있는 것만, 암컷용은 암컷만.
+   SUPP_WARN_DAYS 일 넘게 안 줬으면 빨간 글자 */
+const SUPP_WARN_DAYS = 30;
+const suppAgo = (d) => d <= 0 ? '오늘' : d === 1 ? '어제' : d + '일 전';
+function suppLast(ind, byKey, today) {
+  if (!byKey) return [];
+  return SUPPLEMENTS.filter(x => (!x.femaleOnly || ind.gender === 'female') && byKey[x.key])
+    .map(x => { const d = Math.max(0, Math.floor((new Date(today) - new Date(byKey[x.key])) / 86400000));
+      return { key: x.key, label: x.label, days: d, warn: d > SUPP_WARN_DAYS }; });
+}
 
 /* 분양 상태 중 "내놓은" 상태 — KEEP과 함께 둘 수 없는 것들 */
 const SALE_STATUS = ['available', 'reserved', 'sold'];
@@ -3686,11 +3698,16 @@ function feedPlan(individuals, events) {
   const dLeft = daysUntil(nextDay);
   const planLabel = byDays ? `${feedDaysLabel(days)} 고정` : `${interval}일 간격`;
 
-  const ateBy = {}, seenBy = {};
+  const ateBy = {}, seenBy = {}, suppBy = {};
   evs.forEach(e => {
     if (!seenBy[e.individualId] || seenBy[e.individualId] < e.date) seenBy[e.individualId] = e.date;
     if (!isAte(e)) return;
     if (!ateBy[e.individualId] || ateBy[e.individualId] < e.date) ateBy[e.individualId] = e.date;
+    /* v1.9.75 — 첨가제마다 마지막으로 먹은 날 (먹은 기록만) */
+    (e.data && e.data.supplements || []).forEach(k => {
+      const m = suppBy[e.individualId] || (suppBy[e.individualId] = {});
+      if (!m[k] || m[k] < e.date) m[k] = e.date;
+    });
   });
   const doneToday = new Set(evs.filter(e => e.date === today).map(e => e.individualId));
   const daysSinceAte = (id) => ateBy[id] ? Math.floor((new Date(today) - new Date(ateBy[id])) / 86400000) : null;
@@ -3701,7 +3718,7 @@ function feedPlan(individuals, events) {
 
   return { inds, evs, lastRound, nextDay, dLeft, due: dLeft <= 0, interval,
            mode, days, byDays, planLabel,
-           ateBy, seenBy, doneToday, worried, remaining: inds.filter(i => !doneToday.has(i.id)) };
+           ateBy, seenBy, suppBy, doneToday, worried, remaining: inds.filter(i => !doneToday.has(i.id)) };
 }
 
 /* 캘린더가 앞으로 며칠치를 미리 찍어둘지 — 대표님 확정: 석 달(2026-09-11).
@@ -11718,6 +11735,10 @@ function FeedingScreen({ navigate, showToast, refreshIndividuals }) {
                   <div style={{fontSize:11, color:'var(--text3)', marginTop:2}}>
                     {fp.ateBy[i.id] ? `마지막 섭취 ${fmtDate(fp.ateBy[i.id])}` : '섭취 기록 없음'}
                   </div>
+                  {(() => { const sl = suppLast(i, fp.suppBy[i.id], today); return sl.length ? (
+                    <div style={{fontSize:11, color:'var(--text3)', marginTop:2}} data-testid="supp-last">
+                      {sl.map((x, n) => <span key={x.key}>{n ? ' · ' : ''}<span style={x.warn ? {color:'var(--danger)', fontWeight:700} : null}>{x.label} {suppAgo(x.days)}</span></span>)}
+                    </div>) : null; })()}
                   {(k === 'ate' || k === 'left') && (
                     <div style={{display:'flex', flexWrap:'wrap', gap:4, marginTop:6}}>
                       {SUPPLEMENTS.filter(x => !x.femaleOnly || i.gender === 'female').map(x => {
