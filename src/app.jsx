@@ -759,8 +759,8 @@ const TRACK = {
    그래서 이 값으로 새것/헌것을 따지면 안 됩니다 — hasUpdate() 도 크기가 아니라
    "다르면 새것"으로만 봅니다. 반대로 서비스워커 캐시 이름(creg-vNN)은 계속 올라가기만
    합니다. 옛 캐시를 다시 쓰면 폰에 남은 헌 파일을 새것으로 착각하기 때문입니다. */
-const APP_VERSION = '1.9.75';
-const APP_PATCHED = '2026-12-02';   // 최근 업데이트 날짜 — 배포할 때 APP_VERSION 과 함께 고칩니다
+const APP_VERSION = '1.9.76';
+const APP_PATCHED = '2026-12-10';   // 최근 업데이트 날짜 — 배포할 때 APP_VERSION 과 함께 고칩니다
 const SCHEMA_VERSION = 1;          // 데이터 모양 버전. 모양을 바꾸는 패치에서만 올립니다
 const VERSION_URL = './version.json';
 const VERSION_CHECK_MS = 30 * 60 * 1000;
@@ -3282,20 +3282,38 @@ const RECESSIVE_GENES = [
 ];
 const HET_STEPS = [100, 66, 50, 25];
 const HET_PRE_RE = /(?:(\d{1,3})\s*%?\s*)?(포스|poss\s*)?(?:헷|het)\s*(?:(\d{1,3})\s*%?)?\s*$/i;
-/* 모프 한 줄에서 그 유전자 상태 — null(안 적힘) · { vis: true } · { het: 1~100 } */
+/* 모프 한 줄에서 그 유전자 상태 — null(안 적힘) · { vis: true } · { het: 1~100 }
+   v1.9.76 "초초 100헷"·"초초50헷"·"초초(헷)"·"초초 보인자"·"50%초초헷"·"헷초초50%" 처럼 숫자·헷이 뒤에 붙은 것도 헷으로 읽습니다
+   (예전엔 보이는 초초로 읽어 50헷이어야 할 아기가 100헷으로 붙었습니다 — 크안이×크울이) */
+const HET_WORD = '(?:헷|het|보인자)';
+const HET_POST_RE = new RegExp('^\\s*[\\(\\[]?\\s*(?:(\\d{1,3})\\s*%?\\s*)?(포스|poss\\s*)?' + HET_WORD + '\\s*(\\d{1,3})?\\s*%?\\s*[\\)\\]]?', 'i');
 function recState(morph, gene) {
   const t = String(morph || '').toLowerCase().replace(/\s+/g, ' ');
   if (!t.trim()) return null;
+  const others = RECESSIVE_GENES.filter(g => g !== gene).flatMap(g => g.words.map(w => w.toLowerCase()));
   let best = null;
   for (const w0 of gene.words) {
     const w = w0.toLowerCase();
     let i = t.indexOf(w);
     while (i >= 0) {
-      const m = t.slice(Math.max(0, i - 14), i).match(HET_PRE_RE);
-      const a = t.slice(i + w.length).match(/^\s*(?:헷|het)\s*(\d{1,3})?\s*%?\s*(?=$|[,，、/·])/i);
+      const before = t.slice(Math.max(0, i - 14), i), after = t.slice(i + w.length);
+      const m = before.match(HET_PRE_RE);
+      let a = after.match(HET_POST_RE);
+      if (a) {   // 뒤에 붙은 헷이 다음 유전자 앞말이면("아잔틱 헷 초초") 이 유전자 것이 아닙니다
+        const rest = after.slice(a[0].length);
+        const end = /\s$/.test(a[0]) || /^(?:$|[,，、/·\s])/.test(rest);
+        const nextGene = others.some(o => rest.replace(/^\s*(?:\d{1,3}\s*%?\s*)?/, '').startsWith(o));
+        if (!end || nextGene) a = null;
+      }
       let het = null;
-      if (m) het = (m[1] || m[3]) ? Number(m[1] || m[3]) : (m[2] ? 50 : 100);
-      else if (a) het = a[1] ? Number(a[1]) : 100;
+      if (m) {
+        het = (m[1] || m[3]) ? Number(m[1] || m[3]) : (m[2] ? 50 : 100);
+        const n2 = !(m[1] || m[3]) && after.match(/^\s*(\d{1,3})\s*%/);   // "헷초초50%"
+        if (n2) het = Number(n2[1]);
+      } else if (a) {
+        const pre = before.match(/(\d{1,3})\s*%\s*$|(\d{1,3})$/);   // "50%초초헷"
+        het = (a[1] || a[3]) ? Number(a[1] || a[3]) : a[2] ? 50 : pre ? Number(pre[1] || pre[2]) : 100;
+      }
       if (het === null) return { vis: true };
       het = Math.max(1, Math.min(100, het));
       if (!best || het > best.het) best = { het };
@@ -3391,6 +3409,86 @@ function runHetBackfillOnce() {
     const ch = backfillInheritedHet();
     STORE.set(HET_FILL_KEY, JSON.stringify({ at: new Date().toISOString(), n: ch.length }));
     if (ch.length) STORE.set('cg_het_fill_log', JSON.stringify(ch.slice(0, 500)));   // 무엇을 바꿨는지 (되돌릴 때 참고)
+    return ch;
+  } catch (e) { return null; }
+}
+
+/* ══ v1.9.76 잘못 읽힌 헷 바로잡기 (한 번만) ══
+   v1.9.68~75는 "초초 100헷"·"초초(헷)"처럼 헷이 뒤에 붙은 부모를 '보이는 초초'로 읽어,
+   아기에게 50헷 대신 100헷(손주는 25헷 대신 50헷)을 붙였습니다.
+   예전 방식으로 붙었을 표기가 아기 모프에 그대로 있을 때만 새 계산으로 바꿉니다 — 대표님이 직접 고친 건 건드리지 않습니다. */
+function recStateV168(morph, gene) {
+  const t = String(morph || '').toLowerCase().replace(/\s+/g, ' ');
+  if (!t.trim()) return null;
+  let best = null;
+  for (const w0 of gene.words) {
+    const w = w0.toLowerCase();
+    let i = t.indexOf(w);
+    while (i >= 0) {
+      const m = t.slice(Math.max(0, i - 14), i).match(HET_PRE_RE);
+      const a = t.slice(i + w.length).match(/^\s*(?:헷|het)\s*(\d{1,3})?\s*%?\s*(?=$|[,，、/·])/i);
+      let het = null;
+      if (m) het = (m[1] || m[3]) ? Number(m[1] || m[3]) : (m[2] ? 50 : 100);
+      else if (a) het = a[1] ? Number(a[1]) : 100;
+      if (het === null) return { vis: true };
+      het = Math.max(1, Math.min(100, het));
+      if (!best || het > best.het) best = { het };
+      i = t.indexOf(w, i + w.length);
+    }
+  }
+  return best;
+}
+function recTagWith(read, sireMorph, damMorph, g) {
+  const pass = (mo) => { const st = read(mo, g); return !st ? 0 : st.vis ? 1 : (st.het === 66 || st.het === 67 ? 200 / 3 : st.het) / 200; };
+  const q1 = pass(sireMorph), q2 = pass(damMorph);
+  if (!q1 && !q2) return '';
+  const pVis = q1 * q2;
+  if (pVis >= 0.999) return g.label;
+  const het = snapHet((q1 * (1 - q2) + q2 * (1 - q1)) / (1 - pVis));
+  return het ? het + '헷' + g.label : '';
+}
+function fixMisreadHet() {
+  const orig = DB.getIndividuals();
+  const byId = {}; orig.forEach(i => { byId[i.id] = i; });
+  const now = {}; orig.forEach(i => { now[i.id] = String(i.morph || ''); });
+  const changed = {};
+  for (let pass = 0; pass < 6; pass++) {
+    let n = 0;
+    orig.forEach(i => {
+      if (!i || (!i.sireId && !i.damId)) return;
+      const s0 = byId[i.sireId], d0 = byId[i.damId];
+      if (!s0 && !d0) return;
+      RECESSIVE_GENES.forEach(g => {
+        const oldTag = recTagWith(recStateV168, s0 && s0.morph, d0 && d0.morph, g);
+        if (!oldTag || oldTag === g.label) return;
+        const newTag = recTagWith(recState, s0 && now[s0.id], d0 && now[d0.id], g);
+        if (newTag === oldTag) return;
+        const cur = now[i.id];
+        const toks = cur.split(/\s+/);
+        const k = toks.indexOf(oldTag);
+        if (k < 0) return;
+        if (newTag) toks[k] = newTag; else toks.splice(k, 1);
+        const to = toks.filter(Boolean).join(' ');
+        if (to === cur) return;
+        now[i.id] = to; n++;
+        if (!changed[i.id]) changed[i.id] = { id: i.id, name: i.name, from: String(i.morph || '') };
+        changed[i.id].to = to;
+      });
+    });
+    if (!n) break;
+  }
+  const ids = Object.keys(changed);
+  if (ids.length) DB.saveIndividuals(DB.getIndividuals().map(i => changed[i.id]
+    ? { ...i, morph: changed[i.id].to, morphUnknown: morphSansHet(changed[i.id].to) ? false : !!i.morphUnknown } : i));
+  return Object.values(changed);
+}
+const HET_FIX_KEY = 'cg_het_fix_v176';
+function runHetFixOnce() {
+  try {
+    if (localStorage.getItem(HET_FIX_KEY)) return null;
+    const ch = fixMisreadHet();
+    STORE.set(HET_FIX_KEY, JSON.stringify({ at: new Date().toISOString(), n: ch.length }));
+    if (ch.length) STORE.set('cg_het_fix_log', JSON.stringify(ch.slice(0, 500)));
     return ch;
   } catch (e) { return null; }
 }
@@ -5639,6 +5737,12 @@ function App() {
     const ex = ch.slice(0, 2).map(c => `${c.name} → ${c.to}`).join('\n');
     setHetMsg(`🧬 부모 모프 기준으로 ${ch.length}마리에 헷을 붙였어요\n${ex}${ch.length > 2 ? '\n…' : ''}`);
   };
+  const hetFixDone = (ch) => {   // v1.9.76
+    if (!ch || !ch.length) return;
+    setIndividuals(DB.getIndividuals());
+    const ex = ch.slice(0, 2).map(c => `${c.name}: ${c.from} → ${c.to}`).join('\n');
+    setHetMsg(`🧬 부모 모프를 다시 읽어 ${ch.length}마리 헷을 바로잡았어요\n${ex}${ch.length > 2 ? '\n…' : ''}`);
+  };
 
   const refreshIndividuals = () => setIndividuals(DB.getIndividuals());
   const refreshReminders = () => setRemVer(v => v + 1);
@@ -5669,7 +5773,7 @@ function App() {
     if (dedupeAvatars()) refreshIndividuals();   // 얼굴로 복사해 둔 사진 한 벌로 줄이기 (한 번만)
     if (markAdoptedFromMemos()) refreshIndividuals();   // v1.9.55 입양처·입양가가 적힌 아이 = 데려온 아이
     try { if (DB.relabelAll()) setRemVer(v => v + 1); } catch (e) {}   // v1.9.58 바뀐 이름을 기록 속 짝·아빠 이름에도
-    if (!SYNC.active() && !DEMO.on()) hetDone(runHetBackfillOnce());   // v1.9.68 (동기화를 쓰면 처음 받아온 뒤에)
+    if (!SYNC.active() && !DEMO.on()) { hetDone(runHetBackfillOnce()); hetFixDone(runHetFixOnce()); }   // v1.9.68 (동기화를 쓰면 처음 받아온 뒤에) · v1.9.76 헷 바로잡기
     PHOTO.era();                                // 사진을 서버에 두기 시작한 시각 (한 번만)
   }, []);
 
@@ -5686,7 +5790,7 @@ function App() {
     SYNC.run('start');
     const off = SYNC.on((dataChanged) => {
       if (dataChanged) { markAdoptedFromMemos(); try { DB.relabelAll(); } catch (e) {} setIndividuals(DB.getIndividuals()); setRemVer(v => v + 1); }   // v1.9.57 다른 기기에서 온 입양 메모도
-      try { const st = SYNC.st() || {}; if (!SYNC.running && !DEMO.on() && st.lastSyncAt && !st.lastError) hetDone(runHetBackfillOnce()); } catch (e) {}   // v1.9.68
+      try { const st = SYNC.st() || {}; if (!SYNC.running && !DEMO.on() && st.lastSyncAt && !st.lastError) { hetDone(runHetBackfillOnce()); hetFixDone(runHetFixOnce()); } } catch (e) {}   // v1.9.68 · v1.9.76
     });
     const onVisible = () => { if (document.visibilityState === 'visible') SYNC.run('resume'); };
     const onOnline = () => SYNC.run('online');
