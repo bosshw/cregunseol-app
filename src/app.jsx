@@ -759,8 +759,8 @@ const TRACK = {
    그래서 이 값으로 새것/헌것을 따지면 안 됩니다 — hasUpdate() 도 크기가 아니라
    "다르면 새것"으로만 봅니다. 반대로 서비스워커 캐시 이름(creg-vNN)은 계속 올라가기만
    합니다. 옛 캐시를 다시 쓰면 폰에 남은 헌 파일을 새것으로 착각하기 때문입니다. */
-const APP_VERSION = '1.9.76';
-const APP_PATCHED = '2026-12-10';   // 최근 업데이트 날짜 — 배포할 때 APP_VERSION 과 함께 고칩니다
+const APP_VERSION = '1.9.77';
+const APP_PATCHED = '2026-12-11';   // 최근 업데이트 날짜 — 배포할 때 APP_VERSION 과 함께 고칩니다
 const SCHEMA_VERSION = 1;          // 데이터 모양 버전. 모양을 바꾸는 패치에서만 올립니다
 const VERSION_URL = './version.json';
 const VERSION_CHECK_MS = 30 * 60 * 1000;
@@ -3322,6 +3322,60 @@ function recState(morph, gene) {
   }
   return best;
 }
+/* ══ v1.9.77 확실히 못 읽은 헷은 붙이지 않고 물어봅니다 (대표님 2026-12-11) ══
+   "헷"·"보인자"·"?" 가 유전자 옆에 있는데 보이는 것으로 읽혔거나, 물음표가 붙은 경우 — 조용히 틀린 값을 넣지 않습니다. */
+const HET_ASK_KEY = 'cg_het_ask', HET_ASK_SKIP = 'cg_het_ask_skip';
+function recAmbiguous(morph, gene) {
+  const t = String(morph || '').toLowerCase().replace(/\s+/g, ' ');
+  if (!t.trim() || !gene.words.some(w => t.indexOf(w.toLowerCase()) >= 0)) return false;
+  const st = recState(morph, gene);
+  const others = RECESSIVE_GENES.filter(g => g !== gene).flatMap(g => g.words.map(w => w.toLowerCase()));
+  const oth = others.map(o => o.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const hetW = /헷|het|보인|포스|poss/;
+  for (const w0 of gene.words) {
+    const w = w0.toLowerCase();
+    let i = t.indexOf(w);
+    while (i >= 0) {
+      let before = t.slice(Math.max(0, i - 8), i), after = t.slice(i + w.length, i + w.length + 9);
+      if (oth) {   // 옆 유전자에 붙은 헷은 빼고 봅니다 ("아잔틱 헷초초"의 헷은 초초 것)
+        after = after.replace(new RegExp('(?:\\d{1,3}\\s*%?\\s*)?(?:포스|poss)?\\s*(?:헷|het|보인자?)\\s*(?:\\d{1,3}\\s*%?\\s*)?(?:' + oth + ').*$'), '');
+        before = before.replace(new RegExp('^.*(?:' + oth + ')\\s*(?:\\d{1,3}\\s*%?\\s*)?(?:헷|het|보인자?)\\s*(?:\\d{1,3}\\s*%?)?'), '');
+      }
+      const near = before + ' ' + after;
+      if (/[?？]/.test(near)) return true;
+      if (st && st.vis && hetW.test(near)) return true;
+      i = t.indexOf(w, i + w.length);
+    }
+  }
+  return false;
+}
+const hetAskList = () => { try { return JSON.parse(localStorage.getItem(HET_ASK_KEY) || '[]'); } catch (e) { return []; } };
+const hetSkipList = () => { try { return JSON.parse(localStorage.getItem(HET_ASK_SKIP) || '[]'); } catch (e) { return []; } };
+function hetQueue(id, key) {
+  if (!id) return;
+  const l = hetAskList();
+  if (l.some(x => x.id === id && x.gene === key)) return;
+  l.push({ id, gene: key }); STORE.set(HET_ASK_KEY, JSON.stringify(l.slice(-30)));
+  try { window.dispatchEvent(new Event('cg-het-ask')); } catch (e) {}
+}
+const hetSkipped = (id, key) => !!id && hetSkipList().indexOf(id + '|' + key) >= 0;
+/* 부모 한쪽의 모프를 그 유전자 기준으로 — 물어봐야 하면 'ask', "아니에요"라고 했으면 '' */
+function recMorphFor(p, g) {
+  const mo = p && p.morph;
+  if (!mo) return mo;
+  if (hetSkipped(p.id, g.key)) return '';
+  if (recAmbiguous(mo, g)) return 'ask';
+  return mo;
+}
+/* 대답대로 모프 칸을 맞춥니다 — vis: "초초" · 100/66/50/25: "100헷초초" · 0: 그 유전자 말을 지움 */
+function morphWithRecAnswer(morph, gene, ans) {
+  const words = gene.words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const re = new RegExp('[\\(\\[]?\\s*(?:\\d{1,3}\\s*%?\\s*)?(?:포스|poss)?\\s*(?:헷|het|보인자?)?\\s*(?:\\d{1,3}\\s*%?\\s*)?(?:' + words
+    + ')\\s*(?:[\\(\\[]\\s*)?(?:\\d{1,3}\\s*%?\\s*)?(?:(?:헷|het|보인자?)(?:임|일걸|일듯|인듯|같음|같아요|추정|예상)?)?\\s*(?:\\d{1,3}\\s*%?)?\\s*[?？]?\\s*[\\)\\]]?\\s*[?？]?', 'gi');
+  const rest = String(morph || '').replace(re, ' ').replace(/\s+/g, ' ').trim();
+  const tag = ans === 'vis' ? gene.label : ans ? ans + '헷' + gene.label : '';
+  return [rest, tag].filter(Boolean).join(' ');
+}
 /* 그 부모가 아기에게 열성 한 짝을 줄 확률 (보임 = 1 · 100헷 = 1/2 · 50헷 = 1/4 · 모름 = 0) */
 function recPass(morph, gene) {
   const s = recState(morph, gene);
@@ -3336,7 +3390,9 @@ function snapHet(h) {
 function inheritRecessive(sire, dam) {
   const out = [];
   RECESSIVE_GENES.forEach(g => {
-    const q1 = recPass(sire && sire.morph, g), q2 = recPass(dam && dam.morph, g);
+    const m1 = recMorphFor(sire, g), m2 = recMorphFor(dam, g);   // v1.9.77 확실히 못 읽으면 붙이지 않고 물어봅니다
+    if (m1 === 'ask' || m2 === 'ask') { if (m1 === 'ask') hetQueue(sire.id, g.key); if (m2 === 'ask') hetQueue(dam.id, g.key); return; }
+    const q1 = recPass(m1, g), q2 = recPass(m2, g);
     if (!q1 && !q2) return;
     const pVis = q1 * q2;
     if (pVis >= 0.999) { out.push({ gene: g, tag: g.label, vis: true, pVis: 1, het: 0 }); return; }
@@ -3461,7 +3517,12 @@ function fixMisreadHet() {
       RECESSIVE_GENES.forEach(g => {
         const oldTag = recTagWith(recStateV168, s0 && s0.morph, d0 && d0.morph, g);
         if (!oldTag || oldTag === g.label) return;
-        const newTag = recTagWith(recState, s0 && now[s0.id], d0 && now[d0.id], g);
+        const ms = s0 ? recMorphFor({ id: s0.id, morph: now[s0.id] }, g) : '', md = d0 ? recMorphFor({ id: d0.id, morph: now[d0.id] }, g) : '';
+        let newTag;
+        if (ms === 'ask' || md === 'ask') {   // v1.9.77 확실히 못 읽는 부모 — 붙은 헷을 떼고 물어봅니다
+          if (ms === 'ask') hetQueue(s0.id, g.key); if (md === 'ask') hetQueue(d0.id, g.key);
+          newTag = '';
+        } else newTag = recTagWith(recState, ms, md, g);
         if (newTag === oldTag) return;
         const cur = now[i.id];
         const toks = cur.split(/\s+/);
@@ -3482,7 +3543,7 @@ function fixMisreadHet() {
     ? { ...i, morph: changed[i.id].to, morphUnknown: morphSansHet(changed[i.id].to) ? false : !!i.morphUnknown } : i));
   return Object.values(changed);
 }
-const HET_FIX_KEY = 'cg_het_fix_v176';
+const HET_FIX_KEY = 'cg_het_fix_v177';   // v1.9.77 물어볼 부모까지 — 한 번 더 돕니다 (이미 고친 아이는 그대로)
 function runHetFixOnce() {
   try {
     if (localStorage.getItem(HET_FIX_KEY)) return null;
@@ -3568,7 +3629,13 @@ function morphForecast(a, b) {
 
   // ⑤ 열성(아잔틱·초초) — v1.9.68 헷까지 셈. 기록이 없는 쪽은 일반으로 봅니다
   RECESSIVE_GENES.forEach(g => {
-    const qa = recPass(a && a.morph, g), qb = recPass(b && b.morph, g);
+    const ma = recMorphFor(a, g), mb = recMorphFor(b, g);
+    if (ma === 'ask' || mb === 'ask') {   // v1.9.77
+      const who = ma === 'ask' ? a : b;
+      notes.push(`${who.name || '한쪽'} 모프 "${who.morph}"에서 ${eulreul(g.label)} 보이는 건지 헷인지 확실히 못 읽었어요.\n모프에 "${g.label}"(보임) 또는 "100헷${g.label}"처럼 적어 주시면 계산해 드릴게요.`);
+      return;
+    }
+    const qa = recPass(ma, g), qb = recPass(mb, g);
     if (!qa && !qb) return;
     const pVis = qa * qb, pHet = qa * (1 - qb) + qb * (1 - qa);
     if (pVis >= 0.999) { sure.push(`${g.label} — 전부 (100%)`); return; }
@@ -5737,10 +5804,41 @@ function App() {
     const ex = ch.slice(0, 2).map(c => `${c.name} → ${c.to}`).join('\n');
     setHetMsg(`🧬 부모 모프 기준으로 ${ch.length}마리에 헷을 붙였어요\n${ex}${ch.length > 2 ? '\n…' : ''}`);
   };
+  /* v1.9.77 모프를 확실히 못 읽은 부모 — 한 번 물어보고 모프 칸을 맞춥니다 */
+  const pickHetAsk = () => {
+    const all = DB.getIndividuals();
+    for (const q of hetAskList()) {
+      const p = all.find(i => i.id === q.id), g = RECESSIVE_GENES.find(x => x.key === q.gene);
+      if (p && g && !hetSkipped(p.id, g.key) && recAmbiguous(p.morph, g)) return { p, g };
+    }
+    return null;
+  };
+  const [hetAsk, setHetAsk] = useState(() => pickHetAsk());
+  useEffect(() => {
+    const f = () => setHetAsk(pickHetAsk());
+    window.addEventListener('cg-het-ask', f);
+    return () => window.removeEventListener('cg-het-ask', f);
+  }, []);
+  const answerHetAsk = (ans) => {
+    const q = hetAsk; if (!q) return;
+    const { p, g } = q;
+    STORE.set(HET_ASK_KEY, JSON.stringify(hetAskList().filter(x => !(x.id === p.id && x.gene === g.key))));
+    if (ans === 'no') {
+      STORE.set(HET_ASK_SKIP, JSON.stringify([...hetSkipList(), p.id + '|' + g.key].slice(-200)));
+    } else {
+      DB.updateIndividual(p.id, { morph: morphWithRecAnswer(p.morph, g, ans) });
+    }
+    const ch = backfillInheritedHet();   // 미뤄 둔 아기 헷을 이제 붙입니다
+    setIndividuals(DB.getIndividuals());
+    const fixed = ans === 'no' ? `${eunneun(p.name)} ${g.label} 없이 볼게요` : `${p.name} 모프를 ${euroWord(morphWithRecAnswer(p.morph, g, ans))} 맞췄어요`;
+    const ex = ch.slice(0, 2).map(c => `${c.name} → ${c.to}`).join('\n');
+    setHetMsg(`🧬 ${fixed}${ch.length ? `\n아기 ${ch.length}마리에 헷을 붙였어요\n${ex}${ch.length > 2 ? '\n…' : ''}` : ''}`);
+    setHetAsk(pickHetAsk());
+  };
   const hetFixDone = (ch) => {   // v1.9.76
     if (!ch || !ch.length) return;
     setIndividuals(DB.getIndividuals());
-    const ex = ch.slice(0, 2).map(c => `${c.name}: ${c.from} → ${c.to}`).join('\n');
+    const ex = ch.slice(0, 2).map(c => `${c.name}: ${c.from} → ${c.to || '헷 뗌 (부모 모프를 여쭤볼게요)'}`).join('\n');
     setHetMsg(`🧬 부모 모프를 다시 읽어 ${ch.length}마리 헷을 바로잡았어요\n${ex}${ch.length > 2 ? '\n…' : ''}`);
   };
 
@@ -5884,6 +5982,16 @@ function App() {
       ) : null}
 
       {pushAsk && <Extra part="PushNudgeSheet" showToast={showToast} onClose={() => setPushAsk(false)} />}
+      {hetAsk && !hetMsg ? (
+        <div className="hetask" data-testid="het-ask">
+          <div className="hetask-q">🧬 <b>{hetAsk.p.name}</b> 모프 「{hetAsk.p.morph}」<br/>{hetAsk.g.label}, 어떻게 볼까요?</div>
+          <div className="hetask-b">
+            <button onClick={() => answerHetAsk('vis')}>보이는 {hetAsk.g.label}</button>
+            {[100, 66, 50].map(n => <button key={n} onClick={() => answerHetAsk(n)}>{n}헷</button>)}
+            <button className="no" onClick={() => answerHetAsk('no')}>아니에요</button>
+          </div>
+        </div>
+      ) : null}
       {hetMsg ? (
         <div className="updbar" style={{whiteSpace:'pre-line'}} data-testid="het-bar">
           <span>{hetMsg}</span>
