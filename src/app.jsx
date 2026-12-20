@@ -178,6 +178,7 @@ const DB = {
     let added = (events || []).map(ev => ({ ...ev, id: uuid(), createdAt }));
     if (!added.length) return [];
     if (!DEMO.on()) { try { TRACK.step('record'); } catch (e) {} pushNudgeArm(); }   // 이 기기에서 처음 뭔가 적은 순간 (예시 구경 중엔 안 셈)
+    if (typeof feedRhythmCheck === 'function') feedRhythmCheck(added);   // v1.9.78 일정 아닌 날 밥이면 박자를 물어봅니다
     /* 칸이 꽉 차서 못 적었으면 — 사진만 떼고 한 번 더 넣어 봅니다.
        사진을 잃는 건 아깝지만, 기록까지 통째로 잃는 것보다는 낫습니다. */
     if (!this.saveEvents([...this.getEvents(), ...added])) {
@@ -759,8 +760,8 @@ const TRACK = {
    그래서 이 값으로 새것/헌것을 따지면 안 됩니다 — hasUpdate() 도 크기가 아니라
    "다르면 새것"으로만 봅니다. 반대로 서비스워커 캐시 이름(creg-vNN)은 계속 올라가기만
    합니다. 옛 캐시를 다시 쓰면 폰에 남은 헌 파일을 새것으로 착각하기 때문입니다. */
-const APP_VERSION = '1.9.77';
-const APP_PATCHED = '2026-12-11';   // 최근 업데이트 날짜 — 배포할 때 APP_VERSION 과 함께 고칩니다
+const APP_VERSION = '1.9.78';
+const APP_PATCHED = '2026-12-20';   // 최근 업데이트 날짜 — 배포할 때 APP_VERSION 과 함께 고칩니다
 const SCHEMA_VERSION = 1;          // 데이터 모양 버전. 모양을 바꾸는 패치에서만 올립니다
 const VERSION_URL = './version.json';
 const VERSION_CHECK_MS = 30 * 60 * 1000;
@@ -3847,6 +3848,70 @@ const feedWarn = () => {
 // 먹은 것으로 치는 기록인가 (안 먹음·건너뜀은 제외)
 const isAte = (e) => !(e.data && (e.data.ate === false || e.data.skipped));
 
+/* ══ v1.9.78 밥 박자 (대표님 2026-12-20) ══
+   "살다 보면 밥을 늦게 주거나 일찍 줄 수도 있지. 그치만 3일 간격을 계속 유지하고 싶을 수 있고,
+    일정이 아닌 날 밥을 줬다면 오늘을 기점으로 다시 간격을 딸지 묻고, 그러자 하면 캘린더 일정을 쫙 바꿔 줘"
+   · feedAnchor = 박자의 기준일. 밥 주는 날 = 기준일 + 간격×k
+   · 기준일이 없으면 예전처럼 "마지막으로 준 날 + 간격" (기존 사용자는 처음 제때 준 날 조용히 박자가 잡힙니다)
+   · 일정 아닌 날 오늘 밥을 적으면 한 번 묻습니다 — 네: 오늘이 새 기준일 / 아니요: 원래 박자 그대로 */
+const FEED_ASK_KEY = 'cg_feed_ask';
+const feedAnchor = () => {
+  const v = (DB.getSettings() || {}).feedAnchor;
+  return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null;
+};
+function feedNextOnRhythm(anchorISO, interval, lastRound, today) {
+  if (!anchorISO) return lastRound ? addDaysISO(lastRound, interval) : today;
+  const start = lastRound && lastRound >= anchorISO ? lastRound : addDaysISO(anchorISO, -1);
+  const gap = daysBetween(anchorISO, start);
+  const k = gap < 0 ? 0 : Math.floor(gap / interval) + 1;
+  return addDaysISO(anchorISO, k * interval);
+}
+const feedOnRhythm = (anchorISO, interval, d) => {
+  const g = daysBetween(anchorISO, d);
+  return ((g % interval) + interval) % interval === 0;
+};
+/* 오늘 밥 기록이 들어오기 직전에 부릅니다 — 박자에 맞으면 조용히 박자를 잡고, 아니면 물어볼 거리를 남깁니다 */
+function feedRhythmCheck(added) {
+  try {
+    if (DEMO.on() || feedMode() !== 'gap') return;
+    const today = todayStr();
+    if (!(added || []).some(e => e && e.type === 'feeding' && e.date === today)) return;
+    const set = DB.getSettings() || {};
+    if (set.feedAskDay === today) return;   // 오늘은 이미 정했어요
+    const evs = DB.getEvents().filter(e => e.type === 'feeding');
+    if (evs.some(e => e.date === today)) return;   // 오늘 두 번째 기록부터는 묻지 않습니다
+    const interval = feedInterval();
+    const anchorISO = feedAnchor();
+    const last = evs.reduce((a, e) => (!a || e.date > a) ? e.date : a, null);
+    const planned = feedNextOnRhythm(anchorISO, interval, last, today);
+    const on = anchorISO ? feedOnRhythm(anchorISO, interval, today) : (!last || planned === today);
+    if (on) {
+      if (!anchorISO) DB.saveSettings({ ...set, feedAnchor: today, feedAskDay: today });
+      return;
+    }
+    STORE.set(FEED_ASK_KEY, JSON.stringify({ day: today, planned, interval }));
+    setTimeout(() => { try { window.dispatchEvent(new Event('cg-feed-ask')); } catch (e) {} }, 0);
+  } catch (e) {}
+}
+const feedAskPending = () => {
+  try {
+    const q = JSON.parse(localStorage.getItem(FEED_ASK_KEY) || 'null');
+    if (!q || q.day !== todayStr() || feedMode() !== 'gap') return null;
+    if ((DB.getSettings() || {}).feedAskDay === q.day) return null;
+    return q;
+  } catch (e) { return null; }
+};
+/* 대답 — yes: 오늘부터 다시 간격 / no: 원래 박자 (기준일이 없던 분은 원래 예정일을 기준일로) */
+function feedAskAnswer(yes) {
+  const q = feedAskPending();
+  STORE.drop(FEED_ASK_KEY);
+  if (!q) return null;
+  const set = DB.getSettings() || {};
+  const anchorISO = yes ? q.day : (feedAnchor() || q.planned);
+  DB.saveSettings({ ...set, feedAnchor: anchorISO, feedAskDay: q.day });
+  return feedPlan();
+}
+
 function feedPlan(individuals, events) {
   const inds = (individuals || DB.getIndividuals()).filter(isHere);
   const evs = (events || DB.getEvents()).filter(e => e.type === 'feeding');
@@ -3856,10 +3921,11 @@ function feedPlan(individuals, events) {
   const days = feedDays();
   const byDays = mode === 'days' && days.length > 0;
   const interval = feedInterval();
-  /* 고정 요일이면 "오늘부터 처음 오는 그 요일", 간격이면 "마지막으로 준 날 + 간격" */
+  /* 고정 요일이면 "오늘부터 처음 오는 그 요일", 간격이면 "마지막으로 준 날 + 간격"
+     v1.9.78 박자(feedAnchor)가 있으면 "박자 위에서 마지막으로 준 날 다음 칸" — 일정 아닌 날 줘도 박자를 지킵니다 */
   const nextDay = byDays
     ? nextFeedDay(days, today)
-    : (lastRound ? localISO(new Date(new Date(lastRound).getTime() + interval * 86400000)) : today);
+    : feedNextOnRhythm(feedAnchor(), interval, lastRound, today);
   const dLeft = daysUntil(nextDay);
   const planLabel = byDays ? `${feedDaysLabel(days)} 고정` : `${interval}일 간격`;
 
@@ -5819,6 +5885,23 @@ function App() {
     window.addEventListener('cg-het-ask', f);
     return () => window.removeEventListener('cg-het-ask', f);
   }, []);
+  /* v1.9.78 일정 아닌 날 밥 — 오늘부터 다시 간격을 딸지 한 번 묻습니다 */
+  const [feedAsk, setFeedAsk] = useState(() => feedAskPending());
+  useEffect(() => {
+    const f = () => setFeedAsk(feedAskPending());
+    window.addEventListener('cg-feed-ask', f);
+    return () => window.removeEventListener('cg-feed-ask', f);
+  }, []);
+  const answerFeedAsk = (yes) => {
+    const fp = feedAskAnswer(yes);
+    setFeedAsk(null);
+    if (!fp) return;
+    const nxt = fp.nextDay ? `${fmtDateShort(fp.nextDay)}(${WEEKDAY_KO[new Date(fp.nextDay).getDay()]})` : '';
+    setHetMsg(yes
+      ? `🍽️ 오늘부터 다시 ${fp.interval}일 간격으로 맞췄어요\n다음 밥은 ${nxt} — 캘린더·알림도 바꿨어요`
+      : `🍽️ 원래 ${fp.interval}일 박자 그대로 갈게요\n다음 밥은 ${nxt}`);
+    setRemVer(v => v + 1);
+  };
   const answerHetAsk = (ans) => {
     const q = hetAsk; if (!q) return;
     const { p, g } = q;
@@ -5982,7 +6065,16 @@ function App() {
       ) : null}
 
       {pushAsk && <Extra part="PushNudgeSheet" showToast={showToast} onClose={() => setPushAsk(false)} />}
-      {hetAsk && !hetMsg ? (
+      {feedAsk && !hetMsg ? (
+        <div className="hetask" data-testid="feed-ask">
+          <div className="hetask-q">🍽️ 오늘은 밥 주는 날이 아니었어요 <span style={{opacity:.75}}>(예정 {fmtDateShort(feedAsk.planned)})</span><br/>오늘부터 다시 {feedAsk.interval}일 간격으로 맞출까요?</div>
+          <div className="hetask-b">
+            <button onClick={() => answerFeedAsk(true)}>네, 오늘부터</button>
+            <button className="no" onClick={() => answerFeedAsk(false)}>아니요, 원래대로</button>
+          </div>
+        </div>
+      ) : null}
+      {hetAsk && !hetMsg && !feedAsk ? (
         <div className="hetask" data-testid="het-ask">
           <div className="hetask-q">🧬 <b>{hetAsk.p.name}</b> 모프 「{hetAsk.p.morph}」<br/>{hetAsk.g.label}, 어떻게 볼까요?</div>
           <div className="hetask-b">
@@ -8700,7 +8792,7 @@ function SmartChatScreen({ navigate, showToast, refreshIndividuals, presetGecko 
     if (!msg) { bot(what === 'incubate' ? `인큐 온도는 ${INCUBATE_MIN}~${INCUBATE_MAX}°C 사이로 알려주세요 🙂` : what === 'feedWarn' ? '3~30일 사이로 알려주세요 🙂' : what === 'feedInterval' ? '1~14일 사이로 알려주세요 🙂' : '요일을 하나 이상 알려주세요 🙂'); return; }
     const patch = {
       incubate: tempPatch(cur, value), feedWarn: { feedWarn: value },
-      feedInterval: { feedMode: 'gap', feedInterval: value }, feedDays: { feedMode: 'days', feedDays: value },
+      feedInterval: { feedMode: 'gap', feedInterval: value, feedAnchor: null }, feedDays: { feedMode: 'days', feedDays: value },
       babyNaming: { babyNaming: value }, tone: { tone: value }, breeder: { breederName: value }, theme: { theme: value },
       call: ({ 브리더님: { callName: 'breeder' }, 대표님: { callName: 'boss' }, 사장님: { callName: 'sajang' } })[value] || { callName: 'custom', callCustom: value },
     }[what];
@@ -12635,7 +12727,7 @@ function SettingsScreen({ navigate, showToast, refreshIndividuals }) {
             {FEED_GAPS.map(n => (
               <button key={n} className="filter-chip"
                 style={(feedMode(settings) === 'gap' && (settings.feedInterval || FEED_INTERVAL_DEFAULT) === n) ? CHIP_ON : CHIP_OFF}
-                onClick={() => setFeed({ feedMode: 'gap', feedInterval: n })}>{n}일</button>
+                onClick={() => setFeed({ feedMode: 'gap', feedInterval: n, feedAnchor: null })}>{n}일</button>
             ))}
             <button className="filter-chip" data-testid="feed-mode-days"
               style={feedMode(settings) === 'days' ? CHIP_ON : CHIP_OFF}
